@@ -85,7 +85,21 @@ export default function TeamPage() {
   const teamForTasks = showTasks ? data?.find((t: any) => t.teamName === showTasks) : null;
   const { data: teamTasks } = useQuery({
     queryKey: ['teamTasks', showTasks],
-    queryFn: async () => (await api.get('/tasks', { params: { teamName: showTasks, limit: 100 } })).data,
+    queryFn: async () => {
+      const teamName = showTasks!;
+      const first = await api.get('/tasks', { params: { teamName, page: 1, limit: 100 } });
+      const acc: any[] = [...(first.data.tasks ?? [])];
+      const total = first.data.total ?? acc.length;
+      let page = 1;
+      while (acc.length < total) {
+        page += 1;
+        const r = await api.get('/tasks', { params: { teamName, page, limit: 100 } });
+        const batch = r.data.tasks ?? [];
+        if (batch.length === 0) break;
+        acc.push(...batch);
+      }
+      return { ...first.data, tasks: acc, total };
+    },
     enabled: !loading && !!user && !!showTasks,
   });
 

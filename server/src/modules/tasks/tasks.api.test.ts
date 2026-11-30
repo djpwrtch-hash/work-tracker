@@ -55,6 +55,32 @@ describe('task deletion (admin can delete any task)', () => {
     expect(teamList.body.tasks.map((t: any) => t.id)).not.toContain(teamTask.body.id);
   });
 
+  it('lets any member of the task team open detail + view/post comments; blocks non-members', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const memberA = await createUser({ password: 'Password123!' });
+    const memberB = await createUser({ password: 'Password123!' });
+    const outsider = await createUser({ password: 'Password123!' });
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+    const { token: bToken } = await loginAs(memberB.email, 'Password123!');
+    const { token: outToken } = await loginAs(outsider.email, 'Password123!');
+    const teamName = `CommentTeam ${Date.now()}`;
+    await request(app).post('/api/v1/teams').set(authHeader(dirToken)).send({ teamName, memberIds: [memberA.id, memberB.id] });
+
+    // task assigned ONLY to memberA, tagged with team
+    const task = await request(app).post('/api/v1/tasks').set(authHeader(dirToken)).send({ title: 'T', assigneeIds: [memberA.id], teamName });
+    const id = task.body.id;
+
+    // memberB (member, NOT assigned) can open detail + view comments + comment
+    expect((await request(app).get(`/api/v1/tasks/${id}`).set(authHeader(bToken))).status).toBe(200);
+    expect((await request(app).get(`/api/v1/tasks/${id}/comments`).set(authHeader(bToken))).status).toBe(200);
+    expect((await request(app).post(`/api/v1/tasks/${id}/comments`).set(authHeader(bToken)).send({ message: 'hi' })).status).toBe(201);
+
+    // outsider (not a member, not assigned) blocked
+    expect((await request(app).get(`/api/v1/tasks/${id}`).set(authHeader(outToken))).status).toBe(403);
+    expect((await request(app).get(`/api/v1/tasks/${id}/comments`).set(authHeader(outToken))).status).toBe(403);
+    expect((await request(app).post(`/api/v1/tasks/${id}/comments`).set(authHeader(outToken)).send({ message: 'x' })).status).toBe(403);
+  });
+
   it('returns 404 for a missing task and 400 for an invalid id', async () => {
     const director = await createUser({ role: 'director', password: 'Password123!' });
     const { token } = await loginAs(director.email, 'Password123!');

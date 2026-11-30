@@ -152,7 +152,13 @@ export class TasksService {
     if (!t) throw new AppError(404, 'Task not found');
     if (role === 'employee') {
       const isAssignee = await db.prepare('SELECT 1 FROM task_assignments WHERE task_id = ? AND user_id = ?').get(id, userId);
-      if (!isAssignee && t.created_by_id !== userId) throw new AppError(403, 'Forbidden');
+      let allowed = !!isAssignee || t.created_by_id === userId;
+      // Any member of the task's team can view it.
+      if (!allowed && t.team_name) {
+        const member = await db.prepare('SELECT 1 FROM team_members WHERE team_name = ? AND user_id = ?').get(t.team_name, userId);
+        allowed = !!member;
+      }
+      if (!allowed) throw new AppError(403, 'Forbidden');
     }
     const assignees = await db.prepare(`SELECT ta.user_id, u.first_name, u.last_name, u.employee_id FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id = ?`).all(id);
     const comments = await db.prepare('SELECT tc.*, u.first_name, u.last_name FROM task_comments tc JOIN users u ON tc.author_id = u.id WHERE tc.task_id = ? ORDER BY tc.created_at ASC, tc.id ASC').all(id);
@@ -236,8 +242,13 @@ export class TasksService {
     if (!await db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId)) throw new AppError(404, 'Task not found');
     if (role !== 'director' && role !== 'hr') {
       const isAssignee = await db.prepare('SELECT 1 FROM task_assignments WHERE task_id = ? AND user_id = ?').get(taskId, authorId);
-      const task = await db.prepare('SELECT created_by_id FROM tasks WHERE id = ?').get(taskId) as any;
-      if (!isAssignee && task.created_by_id !== authorId) throw new AppError(403, 'You are not authorized to comment on this task');
+      const task = await db.prepare('SELECT created_by_id, team_name FROM tasks WHERE id = ?').get(taskId) as any;
+      let allowed = !!isAssignee || task.created_by_id === authorId;
+      if (!allowed && task.team_name) {
+        const member = await db.prepare('SELECT 1 FROM team_members WHERE team_name = ? AND user_id = ?').get(task.team_name, authorId);
+        allowed = !!member;
+      }
+      if (!allowed) throw new AppError(403, 'You are not authorized to comment on this task');
     }
     const id = uuid();
     await db.prepare('INSERT INTO task_comments (id, task_id, author_id, message) VALUES (?, ?, ?, ?)').run(id, taskId, authorId, message);
@@ -259,8 +270,13 @@ export class TasksService {
     if (!await db.prepare('SELECT id FROM tasks WHERE id = ?').get(taskId)) throw new AppError(404, 'Task not found');
     if (role !== 'director' && role !== 'hr') {
       const isAssignee = await db.prepare('SELECT 1 FROM task_assignments WHERE task_id = ? AND user_id = ?').get(taskId, userId);
-      const task = await db.prepare('SELECT created_by_id FROM tasks WHERE id = ?').get(taskId) as any;
-      if (!isAssignee && task.created_by_id !== userId) throw new AppError(403, 'Forbidden');
+      const task = await db.prepare('SELECT created_by_id, team_name FROM tasks WHERE id = ?').get(taskId) as any;
+      let allowed = !!isAssignee || task.created_by_id === userId;
+      if (!allowed && task.team_name) {
+        const member = await db.prepare('SELECT 1 FROM team_members WHERE team_name = ? AND user_id = ?').get(task.team_name, userId);
+        allowed = !!member;
+      }
+      if (!allowed) throw new AppError(403, 'Forbidden');
     }
     const comments = await db.prepare('SELECT tc.*, u.first_name, u.last_name FROM task_comments tc JOIN users u ON tc.author_id = u.id WHERE tc.task_id = ? ORDER BY tc.created_at ASC, tc.id ASC').all(taskId) as any[];
     return { comments: comments.map(mapComment) };
