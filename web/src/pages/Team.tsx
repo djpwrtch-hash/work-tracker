@@ -215,6 +215,19 @@ export default function TeamPage() {
     onError: (e) => toast.error(getApiError(e, 'Failed to update team leader')),
   });
 
+  // Director (admin) can delete ANY task; backend enforces requireRole('director').
+  const deleteTeamTask = useMutation({
+    mutationFn: async (id: string) => (await api.delete(`/tasks/${id}`)).data,
+    onSuccess: () => {
+      toast.success('Task deleted');
+      qc.invalidateQueries({ queryKey: ['teamTasks'] });
+      qc.invalidateQueries({ queryKey: ['teamDashboardTasks'] });
+      qc.invalidateQueries({ queryKey: ['teams'] });
+      qc.invalidateQueries({ queryKey: ['tasks'] });
+    },
+    onError: (e) => toast.error(getApiError(e, 'Failed to delete task')),
+  });
+
   // Director-only: rename a team (project name). Cascades to member + task tags server-side.
   const renameTeam = useMutation({
     mutationFn: async ({ teamName, newName }: { teamName: string; newName: string }) =>
@@ -458,6 +471,9 @@ export default function TeamPage() {
                   <h3 className="font-medium text-white">{task.title}</h3>
                   <div className="flex items-center gap-2">
                     <button onClick={() => setShowComments(task.id)} aria-label="Discuss task" title="Discuss task" className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-700 hover:text-violet-300 transition"><MessageSquare className="h-4 w-4" /></button>
+                    {isDirector && (
+                      <button onClick={async () => { if (await confirm({ title: 'Delete Task', message: 'This permanently removes the task and its assignments, comments and attachments. Continue?', variant: 'danger', confirmText: 'Delete' })) deleteTeamTask.mutate(task.id); }} aria-label="Delete task" title="Delete task" className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-400 transition"><Trash2 className="h-4 w-4" /></button>
+                    )}
                     <span className={`inline-flex px-2 py-0.5 rounded-lg text-xs font-medium border ${statusColor(task.priority)}`}>{task.priority}</span>
                   </div>
                 </div>
@@ -562,6 +578,7 @@ export default function TeamPage() {
                     <th className="px-3 py-2 font-medium">Assigned by</th>
                     <th className="px-3 py-2 font-medium">Due</th>
                     <th className="px-3 py-2 font-medium">Progress</th>
+                    {isDirector && <th className="px-3 py-2 font-medium"><span className="sr-only">Actions</span></th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
@@ -582,6 +599,11 @@ export default function TeamPage() {
                           <span className="text-[11px] text-slate-400">{task.progressPercent}%</span>
                         </div>
                       </td>
+                      {isDirector && (
+                        <td className="px-3 py-2">
+                          <button onClick={async () => { if (await confirm({ title: 'Delete Task', message: 'This permanently removes the task and its assignments, comments and attachments. Continue?', variant: 'danger', confirmText: 'Delete' })) deleteTeamTask.mutate(task.id); }} aria-label="Delete task" title="Delete task" className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-400 transition"><Trash2 className="h-4 w-4" /></button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

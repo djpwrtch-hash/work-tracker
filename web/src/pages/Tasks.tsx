@@ -11,6 +11,7 @@ import type { ExportColumn } from '@/components/ExportDialog';
 import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
 import Badge from '@/components/Badge';
 import Modal from '@/components/Modal';
+import { useConfirm } from '@/components/ConfirmDialog';
 
 const Calendar = dynamic(() => import('@/components/Calendar'), { ssr: false });
 const AdvancedFilter = dynamic(() => import('@/components/AdvancedFilter'), { ssr: false });
@@ -19,7 +20,10 @@ const ExportDialog = dynamic(() => import('@/components/ExportDialog'), { ssr: f
 export default function TasksPage() {
   const { user, loading } = useAuth();
   const qc = useQueryClient();
+  const { confirm } = useConfirm();
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr';
+  // Task deletion is director-only (backend requireRole('director')).
+  const isDirector = user?.accessLevel === 'director';
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -196,7 +200,7 @@ export default function TasksPage() {
   const deleteTask = useMutation({
     mutationFn: async (id: string) => (await api.delete(`/tasks/${id}`)).data,
     onError: (e) => setError(getApiError(e, 'Failed to delete task')),
-    onSettled: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['taskStats'] }); qc.invalidateQueries({ queryKey: ['taskStatsAdmin'] }); },
+    onSettled: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['taskStats'] }); qc.invalidateQueries({ queryKey: ['taskStatsAdmin'] }); qc.invalidateQueries({ queryKey: ['teams'] }); qc.invalidateQueries({ queryKey: ['teamTasks'] }); qc.invalidateQueries({ queryKey: ['teamDashboardTasks'] }); },
   });
 
   const requestApproval = useMutation({
@@ -273,8 +277,8 @@ export default function TasksPage() {
           empty={<p className="text-sm text-slate-500">No tasks</p>}
           actions={(t: any) => (
             <>
-              {isAdmin && (
-                <button onClick={() => deleteTask.mutate(t.id)} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400 transition"><Trash2 className="h-4 w-4" /></button>
+              {isDirector && (
+                <button title="Delete task" aria-label="Delete task" onClick={async () => { if (await confirm({ title: 'Delete Task', message: 'This permanently removes the task and its assignments, comments and attachments. Continue?', variant: 'danger', confirmText: 'Delete' })) deleteTask.mutate(t.id); }} className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400 transition"><Trash2 className="h-4 w-4" /></button>
               )}
               <button onClick={() => requestApproval.mutate(t.id)} title="Request Approval"
                 className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-emerald-400 transition">
