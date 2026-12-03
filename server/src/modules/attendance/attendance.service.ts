@@ -549,8 +549,43 @@ export class AttendanceService {
     if (startDate) { conds.push('a.date >= ?'); params.push(startDate); }
     if (endDate) { conds.push('a.date <= ?'); params.push(endDate); }
     const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-    const count = (await db.prepare(`SELECT count(*) as c FROM attendance a ${where}`).get(...params) as any).c;
-    const rows = await db.prepare(`SELECT a.*, u.first_name, u.last_name, u.employee_id, d.name as department_name, COALESCE((SELECT SUM(hours) FROM attendance_extra_work xw WHERE xw.user_id = a.user_id AND xw.date = a.date), 0) AS extra_work_hours FROM attendance a JOIN users u ON a.user_id = u.id LEFT JOIN departments d ON u.department_id = d.id ${where} ORDER BY a.date DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+
+    // Accepted extra work is tracked separately from attendance. A person can log
+    // extra work for a day without checking in (e.g. Sunday). Those days have no
+    // attendance row, so we synthesise one that carries only extra_work_hours and
+    // leaves status/login/logout/duration blank.
+    const xConds: string[] = ['xw.accepted = 1'];
+    const xParams: any[] = [];
+    if (userId) { xConds.push('xw.user_id = ?'); xParams.push(userId); }
+    if (userIds && userIds.length > 0) {
+      const placeholders = userIds.map(() => '?').join(',');
+      xConds.push(`xw.user_id IN (${placeholders})`);
+      xParams.push(...userIds);
+    }
+    if (startDate) { xConds.push('xw.date >= ?'); xParams.push(startDate); }
+    if (endDate) { xConds.push('xw.date <= ?'); xParams.push(endDate); }
+    const xWhere = `WHERE ${xConds.join(' AND ')} AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE a2.user_id = xw.user_id AND a2.date = xw.date)`;
+
+    const base = `
+      SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time,
+             a.working_hours, a.overtime_hours, a.pause_start_time, a.pause_end_time,
+             a.pause_minutes, a.latitude, a.longitude, a.location_accuracy,
+             a.location_captured_at, a.notes, a.created_at, a.updated_at,
+             COALESCE((SELECT SUM(xw.hours) FROM attendance_extra_work xw
+                       WHERE xw.user_id = a.user_id AND xw.date = a.date AND xw.accepted = 1), 0) AS extra_work_hours
+      FROM attendance a ${where}
+      UNION ALL
+      SELECT CONCAT('xw-', xw.user_id, '-', DATE_FORMAT(xw.date, '%Y-%m-%d')) AS id,
+             xw.user_id, xw.date, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL,
+             SUM(xw.hours) AS extra_work_hours
+      FROM attendance_extra_work xw ${xWhere}
+      GROUP BY xw.user_id, xw.date`;
+
+    const count = (await db.prepare(`SELECT COUNT(*) as c FROM (${base}) t`).get(...params, ...xParams) as any).c;
+    const rows = await db.prepare(`SELECT t.*, u.first_name, u.last_name, u.employee_id, d.name as department_name FROM (${base}) t JOIN users u ON t.user_id = u.id LEFT JOIN departments d ON u.department_id = d.id ORDER BY t.date DESC LIMIT ? OFFSET ?`).all(...params, ...xParams, limit, offset);
     return { records: rows, total: count, page, limit };
   }
 
@@ -581,11 +616,25 @@ export class AttendanceService {
       return `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
     })();
 
-    const holidayClause = includeHolidays ? '' : "AND status != 'holiday'";
+    const holidayClause = includeHolidays ? '' : "AND a.status != 'holiday'";
 
+    // Include accepted extra work in the person's sheet. Days that only have
+    // accepted extra work (no attendance row, e.g. Sunday) are synthesised as
+    // blank rows that carry extra_work_hours only.
     const records = await db.prepare(`
-      SELECT id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, pause_start_time, pause_end_time, pause_minutes, latitude, longitude, location_accuracy, location_captured_at, notes, created_at, updated_at FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? ${holidayClause} ORDER BY date DESC
-    `).all(userId, start, end);
+      SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.pause_start_time, a.pause_end_time, a.pause_minutes, a.latitude, a.longitude, a.location_accuracy, a.location_captured_at, a.notes, a.created_at, a.updated_at,
+             COALESCE((SELECT SUM(xw.hours) FROM attendance_extra_work xw WHERE xw.user_id = a.user_id AND xw.date = a.date AND xw.accepted = 1), 0) AS extra_work_hours
+      FROM attendance a WHERE a.user_id = ? AND a.date >= ? AND a.date <= ? ${holidayClause}
+      UNION ALL
+      SELECT CONCAT('xw-', xw.user_id, '-', DATE_FORMAT(xw.date, '%Y-%m-%d')) AS id, xw.user_id, xw.date,
+             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+             SUM(xw.hours) AS extra_work_hours
+      FROM attendance_extra_work xw
+      WHERE xw.user_id = ? AND xw.date >= ? AND xw.date <= ? AND xw.accepted = 1
+        AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE a2.user_id = xw.user_id AND a2.date = xw.date)
+      GROUP BY xw.user_id, xw.date
+      ORDER BY date DESC
+    `).all(userId, start, end, userId, start, end);
 
     const agg = await db.prepare(`SELECT
       COALESCE(SUM(working_hours), 0) as total_working_hours,
@@ -593,14 +642,17 @@ export class AttendanceService {
       COALESCE(SUM(pause_minutes), 0) as total_pause_minutes
       FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL`).get(userId, start, end) as any;
 
+    const extraWorkRow = await db.prepare('SELECT COALESCE(SUM(hours), 0) as total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ? AND accepted = 1').get(userId, start, end) as any;
+
     return {
       year, month,
       records,
-      summary: (records as any[]).reduce((acc: Record<string, number>, r: any) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {} as Record<string, number>),
+      summary: (records as any[]).reduce((acc: Record<string, number>, r: any) => { if (r.status) acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {} as Record<string, number>),
       totalWorkingHours: agg.total_working_hours,
       totalOvertimeHours: agg.total_overtime_hours,
       overtimeDays: Math.floor(agg.total_overtime_hours / 8),
       totalPauseMinutes: agg.total_pause_minutes,
+      totalExtraWorkHours: Number(extraWorkRow?.total ?? 0),
     };
   }
 
@@ -757,7 +809,8 @@ export class AttendanceService {
       COALESCE(SUM(pause_minutes), 0) as total_pause_minutes
       FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL`).get(userId, start, end) as any;
 
-    const extraWorkRow = await db.prepare('SELECT COALESCE(SUM(hours), 0) as total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ?').get(userId, start, end) as any;
+    // Extra work is separate from working/overtime hours and only counts once HR accepts it.
+    const extraWorkRow = await db.prepare('SELECT COALESCE(SUM(hours), 0) as total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ? AND accepted = 1').get(userId, start, end) as any;
     const totalExtraWorkHours = Number(extraWorkRow?.total ?? 0);
 
     const totalWorkingHours = agg.total_working_hours;

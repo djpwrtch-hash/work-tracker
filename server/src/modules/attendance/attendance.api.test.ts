@@ -143,6 +143,59 @@ describe('extra work flow', () => {
     await request(app).delete(`/api/v1/attendance/extra-work/${entryId}`).set(authHeader(dirToken)).expect(200);
   });
 
+  it('shows accepted-only extra work on a no-attendance (Sunday) day, kept separate from work/overtime', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const empToken = (await loginAs(emp.email, 'Password123!')).token;
+    const dirToken = (await loginAs(dir.email, 'Password123!')).token;
+
+    const sunday = '2025-01-05'; // Sunday, no attendance row logged
+    const created = await request(app).post('/api/v1/attendance/extra-work').set(authHeader(empToken)).send({
+      date: sunday,
+      startTime: '10:00',
+      endTime: '13:30',
+      notes: 'weekend support',
+    });
+    expect(created.status).toBe(201);
+    expect(Number(created.body.hours)).toBeCloseTo(3.5, 2);
+    expect(created.body.accepted).toBe(false);
+
+    // Pending: hidden from the day column and from the monthly extra-work total.
+    const before = await request(app).get('/api/v1/attendance/my').query({ startDate: sunday, endDate: sunday, limit: 50 }).set(authHeader(empToken));
+    expect((before.body.records ?? []).some((r: any) => r.date === sunday)).toBe(false);
+    const beforeMonthly = await request(app).get('/api/v1/attendance/monthly?year=2025&month=1').set(authHeader(empToken));
+    expect(Number(beforeMonthly.body.totalExtraWorkHours)).toBe(0);
+
+    // HR accepts it.
+    await request(app).patch(`/api/v1/attendance/extra-work/${created.body.id}/accept`).set(authHeader(dirToken)).expect(200);
+
+    // Accepted: a row exists for that day with ONLY extra work populated.
+    const after = await request(app).get('/api/v1/attendance/my').query({ startDate: sunday, endDate: sunday, limit: 50 }).set(authHeader(empToken));
+    const row = (after.body.records ?? []).find((r: any) => r.date === sunday);
+    expect(row).toBeTruthy();
+    expect(Number(row.extra_work_hours)).toBeCloseTo(3.5, 2);
+    expect(row.status).toBeNull();
+    expect(row.login_time).toBeNull();
+    expect(row.logout_time).toBeNull();
+    expect(Number(row.working_hours ?? 0)).toBe(0);
+    expect(Number(row.overtime_hours ?? 0)).toBe(0);
+
+    // Monthly extra work accumulates; working/overtime stay untouched.
+    const afterMonthly = await request(app).get('/api/v1/attendance/monthly?year=2025&month=1').set(authHeader(empToken));
+    expect(Number(afterMonthly.body.totalExtraWorkHours)).toBeCloseTo(3.5, 2);
+    expect(Number(afterMonthly.body.totalWorkingHours)).toBe(0);
+    expect(Number(afterMonthly.body.totalOvertimeHours)).toBe(0);
+
+    // The per-person attendance sheet shows the same accepted row.
+    const history = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=1`).set(authHeader(dirToken));
+    const hRow = (history.body.records ?? []).find((r: any) => r.date === sunday);
+    expect(hRow).toBeTruthy();
+    expect(Number(hRow.extra_work_hours)).toBeCloseTo(3.5, 2);
+    expect(Number(history.body.totalExtraWorkHours)).toBeCloseTo(3.5, 2);
+
+    await request(app).delete(`/api/v1/attendance/extra-work/${created.body.id}`).set(authHeader(dirToken)).expect(200);
+  });
+
   it('rejects invalid extra-work payloads', async () => {
     const emp = await createUser({ role: 'employee', password: 'Password123!' });
     const empToken = (await loginAs(emp.email, 'Password123!')).token;

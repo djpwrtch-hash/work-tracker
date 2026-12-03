@@ -335,7 +335,9 @@ export default function AttendancePage() {
       qc.invalidateQueries({ queryKey: ['extraWorkEntries'] });
       qc.invalidateQueries({ queryKey: ['attendance'] });
       qc.invalidateQueries({ queryKey: ['todayAtt'] });
+      qc.invalidateQueries({ queryKey: ['todayAll'] });
       qc.invalidateQueries({ queryKey: ['monthlySummary'] });
+      qc.invalidateQueries({ queryKey: ['userHistory'] });
       setExtraWork({ date: '', startTime: '', endTime: '', notes: '' });
       setShowExtraWorkForm(false);
       toast.success('Extra work logged — awaiting HR review');
@@ -352,7 +354,10 @@ export default function AttendancePage() {
       toast.success(vars.action === 'accept' ? 'Extra work accepted' : 'Extra work deleted');
       qc.invalidateQueries({ queryKey: ['extraWorkEntries'] });
       qc.invalidateQueries({ queryKey: ['attendance'] });
+      qc.invalidateQueries({ queryKey: ['todayAtt'] });
+      qc.invalidateQueries({ queryKey: ['todayAll'] });
       qc.invalidateQueries({ queryKey: ['monthlySummary'] });
+      qc.invalidateQueries({ queryKey: ['userHistory'] });
     },
     onError: (e: any) => toast.error(getApiError(e, 'Failed')),
   });
@@ -571,6 +576,8 @@ export default function AttendancePage() {
       return (await api.get(isAdmin ? '/attendance' : '/attendance/my', { params })).data;
     },
     enabled: !loading && !!user,
+    // Pick up newly HR-accepted extra work without requiring a manual refresh.
+    refetchInterval: 60_000,
   });
 
   const { data: monthly } = useQuery({
@@ -1419,6 +1426,14 @@ export default function AttendancePage() {
                 <p className="text-lg font-bold text-rose-400 mt-1">{monthly.summary?.absent ?? 0}</p>
               </div>
             </div>
+            {/* Extra work is its own section: accepted hours only, never added to working time/overtime. */}
+            <div className="mt-4 rounded-xl border border-violet-500/30 bg-violet-500/5 p-4 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-xs uppercase tracking-wide text-violet-300/80">Extra Work — This Month</p>
+                <p className="text-sm text-slate-400 mt-1">Separate from working time, break and overtime</p>
+              </div>
+              <p className="text-xl font-bold text-violet-300 whitespace-nowrap">{formatDuration(monthly.totalExtraWorkHours ?? 0)}</p>
+            </div>
           </div>
         )}
 
@@ -1609,6 +1624,10 @@ export default function AttendancePage() {
                   <div className="bg-slate-800 rounded-xl p-3">
                     <p className="text-xs text-slate-400">Overtime</p>
                     <p className="text-lg font-bold text-amber-400 mt-1">{formatOvertime(historyData.totalOvertimeHours)}</p>
+                  </div>
+                  <div className="bg-slate-800 rounded-xl p-3">
+                    <p className="text-xs text-slate-400">Extra Work</p>
+                    <p className="text-lg font-bold text-violet-300 mt-1">{formatDuration(historyData.totalExtraWorkHours ?? 0)}</p>
                   </div>
                 </div>
 
