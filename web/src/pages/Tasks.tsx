@@ -42,6 +42,7 @@ export default function TasksPage() {
   }, [searchInput]);
 
   const exportColumns: ExportColumn[] = [
+    { id: 'teamName', label: 'Project' },
     { id: 'title', label: 'Title' },
     { id: 'description', label: 'Description' },
     { id: 'priority', label: 'Priority' },
@@ -145,9 +146,12 @@ export default function TasksPage() {
       const payload: any = { title: d.title, description: d.description, priority: d.priority, assigneeIds: d.assigneeIds };
       if (d.dueDate) payload.dueDate = new Date(d.dueDate).toISOString();
       if (d.estimatedHours) payload.estimatedHours = Number(d.estimatedHours);
+      // Tag the task with the selected project team so it shows the project name
+      // in the global Tasks list (the selector also narrows the assignee list).
+      if (selectedTeam) payload.teamName = selectedTeam;
       return (await api.post('/tasks', payload)).data;
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['taskStats'] }); qc.invalidateQueries({ queryKey: ['taskStatsAdmin'] }); setShowCreate(false); setForm({ title: '', description: '', priority: 'medium', dueDate: '', assigneeIds: [], estimatedHours: '' }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['taskStats'] }); qc.invalidateQueries({ queryKey: ['taskStatsAdmin'] }); setShowCreate(false); setForm({ title: '', description: '', priority: 'medium', dueDate: '', assigneeIds: [], estimatedHours: '' }); setSelectedTeam(''); },
     onError: (e) => setError(getApiError(e, 'Failed')),
   });
 
@@ -176,6 +180,9 @@ export default function TasksPage() {
   });
 
   const taskColumns = useMemo<Column<any>[]>(() => [
+    { header: 'Project', key: 'project', render: (t: any) => t.teamName
+      ? <span title={t.teamName} className="inline-block max-w-[160px] truncate align-middle text-xs font-medium text-violet-300">{t.teamName}</span>
+      : <span className="text-xs text-slate-500">—</span> },
     { header: 'Task', key: 'task', render: (t: any) => <><p className="text-white font-medium">{t.title}</p>{t.description && <p className="text-xs text-slate-500 truncate max-w-[300px]">{t.description}</p>}</> },
     { header: 'Priority', key: 'priority', render: (t: any) => <Badge className={statusColor(t.priority)}>{t.priority}</Badge> },
     { header: 'Status', key: 'status', render: (t: any) => (
