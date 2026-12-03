@@ -329,6 +329,25 @@ export default function AttendancePage() {
     enabled: !loading && !!user,
   });
 
+  // Authoritative accepted extra-work totals per (user, date), taken from the
+  // entries list itself. The day cell uses this so it always matches an entry
+  // HR sees as "Accepted", even if the attendance row aggregate lags.
+  const acceptedExtraByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of (extraWorkAll?.entries ?? []) as any[]) {
+      if (!e?.accepted) continue;
+      const key = `${e.userId}:${String(e.date ?? '').slice(0, 10)}`;
+      map.set(key, (map.get(key) ?? 0) + Number(e.hours ?? 0));
+    }
+    return map;
+  }, [extraWorkAll]);
+
+  const extraHoursFor = useCallback((r: any) => {
+    const key = `${r?.user_id}:${String(r?.date ?? '').slice(0, 10)}`;
+    const fromEntries = acceptedExtraByKey.get(key);
+    return fromEntries ?? Number(r?.extra_work_hours ?? 0);
+  }, [acceptedExtraByKey]);
+
   const createExtraWork = useMutation({
     mutationFn: async (d: { date: string; startTime: string; endTime: string; notes?: string }) => (await api.post('/attendance/extra-work', d)).data,
     onSuccess: () => {
@@ -615,11 +634,11 @@ export default function AttendancePage() {
       { header: 'Break', key: 'break', render: (r: any) => <span className="font-mono text-slate-300">{r.pause_minutes ? formatMinutes(r.pause_minutes) : '-'}</span> },
       { header: 'Duration', key: 'duration', render: (r: any) => <span className="font-mono text-slate-300">{formatDuration(getDisplayWorkingHours(r, now))}</span> },
       { header: 'Overtime', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(r.overtime_hours)}</span> },
-      { header: 'Extra Work', key: 'extraWork', render: (r: any) => <span className="font-mono text-violet-300">{Number(r.extra_work_hours ?? 0) > 0 ? formatOvertime(Number(r.extra_work_hours)) : '-'}</span> },
+      { header: 'Extra Work', key: 'extraWork', render: (r: any) => { const h = extraHoursFor(r); return <span className="font-mono text-violet-300">{h > 0 ? formatOvertime(h) : '-'}</span>; } },
       { header: 'Location', key: 'location', render: (r: any) => <LocationCell latitude={r.latitude} longitude={r.longitude} /> },
     );
     return cols;
-  }, [isAdmin, now]);
+  }, [isAdmin, now, extraHoursFor]);
 
   const overviewColumns = useMemo<Column<any>[]>(() => [
     { header: 'Employee', key: 'emp', render: (u: any) => <><span className="text-white font-medium">{u.first_name} {u.last_name}</span><span className="ml-2 text-xs text-slate-500">({u.employee_id})</span></> },
@@ -638,9 +657,9 @@ export default function AttendancePage() {
     { header: 'Pause End', key: 'pauseEnd', render: (r: any) => <span className="font-mono text-slate-300">{r.pause_end_time ? formatExactTime(r.pause_end_time) : '-'}</span> },
     { header: 'Duration', key: 'duration', render: (r: any) => <span className="font-mono text-slate-300">{formatDuration(getDisplayWorkingHours(r, now))}</span> },
     { header: 'Overtime', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(r.overtime_hours)}</span> },
-    { header: 'Extra Work', key: 'extraWork', render: (r: any) => <span className="font-mono text-violet-300">{Number(r.extra_work_hours ?? 0) > 0 ? formatOvertime(Number(r.extra_work_hours)) : '-'}</span> },
+    { header: 'Extra Work', key: 'extraWork', render: (r: any) => { const h = extraHoursFor(r); return <span className="font-mono text-violet-300">{h > 0 ? formatOvertime(h) : '-'}</span>; } },
     { header: 'Location', key: 'location', render: (r: any) => <LocationCell latitude={r.latitude} longitude={r.longitude} /> },
-  ], [now]);
+  ], [now, extraHoursFor]);
 
   const [attError, setAttError] = useState('');
   const [gettingLocation, setGettingLocation] = useState(false);
