@@ -196,6 +196,66 @@ describe('extra work flow', () => {
     await request(app).delete(`/api/v1/attendance/extra-work/${created.body.id}`).set(authHeader(dirToken)).expect(200);
   });
 
+  it('shows accepted extra work on a declared holiday as an extra-work-only row by default', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const empToken = (await loginAs(emp.email, 'Password123!')).token;
+    const dirToken = (await loginAs(dir.email, 'Password123!')).token;
+
+    // Declaring a holiday creates an attendance row with status 'holiday' for
+    // affected users. That row is hidden by default, so it must not swallow the
+    // accepted extra work logged for the same date.
+    const holiday = '2025-02-14';
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, pause_minutes) VALUES (?, ?, ?, 'holiday', 0)"
+    ).run(randomUUID(), emp.id, holiday);
+
+    const created = await request(app).post('/api/v1/attendance/extra-work').set(authHeader(empToken)).send({
+      date: holiday,
+      startTime: '10:00',
+      endTime: '12:30',
+    });
+    expect(created.status).toBe(201);
+    await request(app).patch(`/api/v1/attendance/extra-work/${created.body.id}/accept`).set(authHeader(dirToken)).expect(200);
+
+    // Default view hides the holiday row but still surfaces the extra work as a
+    // blank row carrying only extra_work_hours.
+    const defList = await request(app).get('/api/v1/attendance/my')
+      .query({ startDate: holiday, endDate: holiday, limit: 50 })
+      .set(authHeader(empToken));
+    const defRows = (defList.body.records ?? []).filter((r: any) => r.date === holiday);
+    expect(defRows).toHaveLength(1);
+    expect(defRows[0].status).toBeNull();
+    expect(Number(defRows[0].extra_work_hours)).toBeCloseTo(2.5, 2);
+    expect(Number(defRows[0].working_hours ?? 0)).toBe(0);
+    expect(Number(defRows[0].overtime_hours ?? 0)).toBe(0);
+
+    // With holidays shown, the holiday row itself carries the hours once.
+    const incList = await request(app).get('/api/v1/attendance/my')
+      .query({ startDate: holiday, endDate: holiday, limit: 50, includeHolidays: 'true' })
+      .set(authHeader(empToken));
+    const incRows = (incList.body.records ?? []).filter((r: any) => r.date === holiday);
+    expect(incRows).toHaveLength(1);
+    expect(incRows[0].status).toBe('holiday');
+    expect(Number(incRows[0].extra_work_hours)).toBeCloseTo(2.5, 2);
+
+    // The per-person history sheet follows the same rule.
+    const histDef = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=2`).set(authHeader(dirToken));
+    const histDefRows = (histDef.body.records ?? []).filter((r: any) => r.date === holiday);
+    expect(histDefRows).toHaveLength(1);
+    expect(histDefRows[0].status).toBeNull();
+    expect(Number(histDefRows[0].extra_work_hours)).toBeCloseTo(2.5, 2);
+    expect(Number(histDef.body.totalExtraWorkHours)).toBeCloseTo(2.5, 2);
+
+    const histInc = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=2&includeHolidays=true`).set(authHeader(dirToken));
+    const histIncRows = (histInc.body.records ?? []).filter((r: any) => r.date === holiday);
+    expect(histIncRows).toHaveLength(1);
+    expect(histIncRows[0].status).toBe('holiday');
+    expect(Number(histIncRows[0].extra_work_hours)).toBeCloseTo(2.5, 2);
+
+    await request(app).delete(`/api/v1/attendance/extra-work/${created.body.id}`).set(authHeader(dirToken)).expect(200);
+  });
+
   it('rejects invalid extra-work payloads', async () => {
     const emp = await createUser({ role: 'employee', password: 'Password123!' });
     const empToken = (await loginAs(emp.email, 'Password123!')).token;

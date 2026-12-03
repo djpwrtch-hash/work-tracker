@@ -1491,6 +1491,8 @@ export default function AttendancePage() {
             )
           }
           actions={isAdmin ? (r: any) => {
+            // Synthetic extra-work-only rows have no attendance record to edit.
+            if (String(r.id ?? '').startsWith('xw-')) return null;
             // Edit only past (non-today) records — today's live attendance is not manually editable
             if (dateOnlyOf(r.date) >= getISTToday(now)) return null;
             return (

@@ -564,7 +564,14 @@ export class AttendanceService {
     }
     if (startDate) { xConds.push('xw.date >= ?'); xParams.push(startDate); }
     if (endDate) { xConds.push('xw.date <= ?'); xParams.push(endDate); }
-    const xWhere = `WHERE ${xConds.join(' AND ')} AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE a2.user_id = xw.user_id AND a2.date = xw.date)`;
+    // A hidden holiday row must not suppress the extra-work-only row: otherwise
+    // accepted extra work logged on a declared holiday disappears from the day
+    // list even though the monthly total still counts it. Only a row that is
+    // actually visible under the current filters should block the synthetic row.
+    const visibleRowExists = (!includeHolidays && !hasExplicitStatusFilter)
+      ? "a2.user_id = xw.user_id AND a2.date = xw.date AND a2.status != 'holiday'"
+      : 'a2.user_id = xw.user_id AND a2.date = xw.date';
+    const xWhere = `WHERE ${xConds.join(' AND ')} AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE ${visibleRowExists})`;
 
     const base = `
       SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time,
@@ -620,7 +627,12 @@ export class AttendanceService {
 
     // Include accepted extra work in the person's sheet. Days that only have
     // accepted extra work (no attendance row, e.g. Sunday) are synthesised as
-    // blank rows that carry extra_work_hours only.
+    // blank rows that carry extra_work_hours only. When holidays are hidden, a
+    // holiday row must not suppress the synthetic row either — otherwise
+    // extra work logged on a declared holiday vanishes from the day list.
+    const visibleRowExists = includeHolidays
+      ? 'a2.user_id = xw.user_id AND a2.date = xw.date'
+      : "a2.user_id = xw.user_id AND a2.date = xw.date AND a2.status != 'holiday'";
     const records = await db.prepare(`
       SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.pause_start_time, a.pause_end_time, a.pause_minutes, a.latitude, a.longitude, a.location_accuracy, a.location_captured_at, a.notes, a.created_at, a.updated_at,
              COALESCE((SELECT SUM(xw.hours) FROM attendance_extra_work xw WHERE xw.user_id = a.user_id AND xw.date = a.date AND xw.accepted = 1), 0) AS extra_work_hours
@@ -631,7 +643,7 @@ export class AttendanceService {
              SUM(xw.hours) AS extra_work_hours
       FROM attendance_extra_work xw
       WHERE xw.user_id = ? AND xw.date >= ? AND xw.date <= ? AND xw.accepted = 1
-        AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE a2.user_id = xw.user_id AND a2.date = xw.date)
+        AND NOT EXISTS (SELECT 1 FROM attendance a2 WHERE ${visibleRowExists})
       GROUP BY xw.user_id, xw.date
       ORDER BY date DESC
     `).all(userId, start, end, userId, start, end);
