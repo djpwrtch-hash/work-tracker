@@ -134,4 +134,79 @@ describe('teams API', () => {
     const res = await request(app).put(`/api/v1/teams/${encodeURIComponent(t1)}`).set(authHeader(token)).send({ teamName: t2 });
     expect(res.status).toBe(409);
   });
+
+  it('clears task project tags when a team is deleted', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const teamName = `Delete Team ${Date.now()}`;
+
+    await request(app).post('/api/v1/teams').set(authHeader(token)).send({ teamName, memberIds: [member.id] });
+    const task = await request(app).post('/api/v1/tasks').set(authHeader(token))
+      .send({ title: 'Survives team deletion', assigneeIds: [member.id], teamName });
+    expect(task.status).toBe(201);
+    expect(task.body.teamName).toBe(teamName);
+
+    await request(app).delete(`/api/v1/teams/${encodeURIComponent(teamName)}`).set(authHeader(token)).expect(200);
+
+    // The task still exists but no longer points at the deleted team.
+    const after = await request(app).get(`/api/v1/tasks/${task.body.id}`).set(authHeader(token));
+    expect(after.status).toBe(200);
+    expect(after.body.teamName).toBeNull();
+  });
+
+  it('clears task project tags when the last team member is removed', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const teamName = `Empty Team ${Date.now()}`;
+
+    await request(app).post('/api/v1/teams').set(authHeader(token)).send({ teamName, memberIds: [member.id] });
+    const task = await request(app).post('/api/v1/tasks').set(authHeader(token))
+      .send({ title: 'Survives last member removal', assigneeIds: [member.id], teamName });
+    expect(task.status).toBe(201);
+
+    const removed = await request(app)
+      .delete(`/api/v1/teams/${encodeURIComponent(teamName)}/members`)
+      .set(authHeader(token))
+      .send({ userIds: [member.id] });
+    expect(removed.status).toBe(200);
+    expect(removed.body.message).toContain('no members remaining');
+
+    const after = await request(app).get(`/api/v1/tasks/${task.body.id}`).set(authHeader(token));
+    expect(after.status).toBe(200);
+    expect(after.body.teamName).toBeNull();
+  });
+
+  it('preserves the leader when memberIds is updated without leaderId', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const extra = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const teamName = `Keep Leader ${Date.now()}`;
+
+    await request(app).post('/api/v1/teams').set(authHeader(token))
+      .send({ teamName, memberIds: [leader.id, member.id], leaderId: leader.id });
+
+    const updated = await request(app).put(`/api/v1/teams/${encodeURIComponent(teamName)}`).set(authHeader(token))
+      .send({ memberIds: [leader.id, member.id, extra.id] });
+    expect(updated.status).toBe(200);
+    expect(updated.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('leader');
+  });
+
+  it('clears the leader when leaderId is null', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const teamName = `Clear Leader ${Date.now()}`;
+
+    await request(app).post('/api/v1/teams').set(authHeader(token))
+      .send({ teamName, memberIds: [leader.id], leaderId: leader.id });
+
+    const updated = await request(app).put(`/api/v1/teams/${encodeURIComponent(teamName)}`).set(authHeader(token))
+      .send({ memberIds: [leader.id], leaderId: null });
+    expect(updated.status).toBe(200);
+    expect(updated.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('member');
+  });
 });

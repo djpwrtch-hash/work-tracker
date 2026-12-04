@@ -3,6 +3,7 @@ import { Server, Socket } from 'socket.io';
 import db from '../db/index.js';
 import { verifyAccessToken, type AccessTokenPayload } from './jwt.js';
 import { isTokenRevoked } from './blacklist.js';
+import { getRoleAccessLevel, isAdminAccess } from './roles.js';
 import { config } from './config.js';
 
 let io: Server | null = null;
@@ -102,10 +103,13 @@ export function initializeSocket(httpServer: HttpServer) {
     socket.join(`user:${user.sub}`);
 
     // Admins/directors join a shared room so they receive real-time attendance updates
-    // from any employee (check-in, check-out, location save, edits).
-    if (user.role === 'director' || user.role === 'hr') {
-      socket.join('admins');
-    }
+    // from any employee (check-in, check-out, location save, edits). Resolve the
+    // access level from the role master so custom roles with HR/director access work too.
+    getRoleAccessLevel(user.role)
+      .then((accessLevel) => {
+        if (isAdminAccess(accessLevel)) socket.join('admins');
+      })
+      .catch((e) => console.error('[Socket] Failed to resolve admin access:', e));
 
     socket.on('join-user', (userId: string) => {
       if (userId === user.sub) {

@@ -564,6 +564,10 @@ export class AttendanceService {
     }
     if (startDate) { xConds.push('xw.date >= ?'); xParams.push(startDate); }
     if (endDate) { xConds.push('xw.date <= ?'); xParams.push(endDate); }
+    // Synthetic rows have no attendance status, so they cannot match an explicit
+    // status filter. Exclude them instead of leaking NULL-status rows into a
+    // filtered list (e.g. status=present) and inflating the pagination total.
+    if (hasExplicitStatusFilter) { xConds.push('1 = 0'); }
     // A hidden holiday row must not suppress the extra-work-only row: otherwise
     // accepted extra work logged on a declared holiday disappears from the day
     // list even though the monthly total still counts it. Only a row that is
@@ -810,6 +814,12 @@ export class AttendanceService {
     const start = `${year}-${String(month).padStart(2, '0')}-01`;
     const lastDay = new Date(year, month, 0).getDate();
     const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+    // Keep the stored monthly overtime in sync with attendance. Previously the
+    // table was only written by the end-of-month cron, so the current month (and
+    // any month where the cron was missed) reported 0/stale standard + overtime
+    // values, and edits after the calculation were never reflected here.
+    await AttendanceService.calculateMonthlyOvertime(userId, year, month);
 
     const statusRows = await db.prepare('SELECT status, count(*) as count FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? GROUP BY status').all(userId, start, end) as any[];
     const summary: Record<string, number> = {};

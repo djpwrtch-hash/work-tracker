@@ -52,7 +52,7 @@ export class TeamsService {
     return await this.getByName(input.teamName);
   }
 
-  static async update(teamName: string, input: { teamName?: string; memberIds?: string[]; leaderId?: string }) {
+  static async update(teamName: string, input: { teamName?: string; memberIds?: string[]; leaderId?: string | null }) {
     const exists = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(teamName) as any).c;
     if (exists === 0) throw new AppError(404, 'Team not found');
     const current = await this.getByName(teamName);
@@ -65,14 +65,22 @@ export class TeamsService {
       if (conflict > 0) throw new AppError(409, 'Team name already exists');
     }
 
+    const memberIdsProvided = input.memberIds !== undefined;
+    const leaderProvided = input.leaderId !== undefined;
     const memberIds = input.memberIds ?? currentMemberIds;
-    const leaderId = input.memberIds ? input.leaderId : (input.leaderId ?? currentLeaderId);
+    // Preserve the existing leader when memberIds is supplied without an explicit
+    // leaderId. An explicit null clears the leader; omitting the key keeps it.
+    const leaderId = memberIdsProvided
+      ? (leaderProvided
+          ? (input.leaderId ?? undefined)
+          : (currentLeaderId && memberIds.includes(currentLeaderId) ? currentLeaderId : undefined))
+      : (leaderProvided ? (input.leaderId ?? undefined) : currentLeaderId);
     if (leaderId && !memberIds.includes(leaderId)) {
       throw new AppError(400, 'Leader must be a team member');
     }
 
     const effectiveName = newName ?? teamName;
-    const wantsMemberUpdate = input.memberIds !== undefined || input.leaderId !== undefined;
+    const wantsMemberUpdate = memberIdsProvided || leaderProvided;
 
     await db.transaction(async () => {
       if (newName) {
@@ -97,7 +105,12 @@ export class TeamsService {
   static async delete(teamName: string) {
     const c = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(teamName) as any).c;
     if (c === 0) throw new AppError(404, 'Team not found');
-    await db.prepare('DELETE FROM team_members WHERE team_name = ?').run(teamName);
+    await db.transaction(async () => {
+      // Tasks are independent records. Clearing the tag keeps them (and their
+      // history) while preventing a dangling project name for a deleted team.
+      await db.prepare('UPDATE tasks SET team_name = NULL WHERE team_name = ?').run(teamName);
+      await db.prepare('DELETE FROM team_members WHERE team_name = ?').run(teamName);
+    })();
     return { message: 'Team deleted' };
   }
 
@@ -120,6 +133,9 @@ export class TeamsService {
       await db.prepare(`DELETE FROM team_members WHERE team_name = ? AND user_id IN (${userIds.map(() => '?').join(',')})`).run(teamName, ...userIds);
       const remaining = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(teamName) as any).c;
       if (remaining === 0) {
+        // The team no longer exists once its last member is gone, so drop the
+        // project tag from tasks instead of leaving an orphaned team name.
+        await db.prepare('UPDATE tasks SET team_name = NULL WHERE team_name = ?').run(teamName);
         return { message: 'Team deleted (no members remaining)' };
       }
       return await this.getByName(teamName);

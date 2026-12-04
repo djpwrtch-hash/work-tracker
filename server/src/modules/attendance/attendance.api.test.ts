@@ -256,6 +256,58 @@ describe('extra work flow', () => {
     await request(app).delete(`/api/v1/attendance/extra-work/${created.body.id}`).set(authHeader(dirToken)).expect(200);
   });
 
+  it('excludes synthetic extra-work-only rows when a status filter is applied', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const empToken = (await loginAs(emp.email, 'Password123!')).token;
+    const dirToken = (await loginAs(dir.email, 'Password123!')).token;
+
+    const sunday = '2025-03-02'; // Sunday, no attendance row logged
+    const created = await request(app).post('/api/v1/attendance/extra-work').set(authHeader(empToken)).send({
+      date: sunday,
+      startTime: '10:00',
+      endTime: '12:00',
+    });
+    expect(created.status).toBe(201);
+    await request(app).patch(`/api/v1/attendance/extra-work/${created.body.id}/accept`).set(authHeader(dirToken)).expect(200);
+
+    // Without a status filter the synthetic extra-work-only row is visible.
+    const all = await request(app).get('/api/v1/attendance/my')
+      .query({ startDate: sunday, endDate: sunday, limit: 50 })
+      .set(authHeader(empToken));
+    expect((all.body.records ?? []).some((r: any) => r.date === sunday)).toBe(true);
+
+    // A NULL-status synthetic row cannot match an explicit status filter, so it
+    // must not leak into the list or inflate the pagination total.
+    const filtered = await request(app).get('/api/v1/attendance/my')
+      .query({ startDate: sunday, endDate: sunday, limit: 50, statuses: 'present' })
+      .set(authHeader(empToken));
+    expect((filtered.body.records ?? []).some((r: any) => r.date === sunday)).toBe(false);
+    expect(filtered.body.total).toBe(0);
+
+    await request(app).delete(`/api/v1/attendance/extra-work/${created.body.id}`).set(authHeader(dirToken)).expect(200);
+  });
+
+  it('recalculates monthly standard/overtime instead of returning stale zeros', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+
+    // Completed 10h day in a past month (no monthly_overtime row pre-exists).
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, pause_minutes) VALUES (?, ?, '2025-04-01', 'present', '2025-04-01 09:00:00', '2025-04-01 19:00:00', 10, 2, 0)"
+    ).run(randomUUID(), emp.id);
+
+    const summary = await request(app).get('/api/v1/attendance/monthly?year=2025&month=4').set(authHeader(token));
+    expect(summary.status).toBe(200);
+    expect(Number(summary.body.standardHours)).toBeGreaterThan(0);
+    expect(Number(summary.body.totalWorkingHours)).toBeCloseTo(10, 2);
+    expect(Number(summary.body.totalOvertimeHours)).toBeCloseTo(
+      Math.max(0, 10 - Number(summary.body.standardHours)),
+      2,
+    );
+    expect(Number(summary.body.regularHours)).toBeGreaterThanOrEqual(0);
+  });
+
   it('rejects invalid extra-work payloads', async () => {
     const emp = await createUser({ role: 'employee', password: 'Password123!' });
     const empToken = (await loginAs(emp.email, 'Password123!')).token;

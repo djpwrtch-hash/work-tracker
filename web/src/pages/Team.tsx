@@ -221,9 +221,10 @@ export default function TeamPage() {
 
   // Director-only: assign or change the team leader after the team was created.
   const setLeader = useMutation({
-    mutationFn: async ({ teamName, leaderId }: { teamName: string; leaderId?: string }) => {
+    mutationFn: async ({ teamName, leaderId }: { teamName: string; leaderId?: string | null }) => {
       const members = data?.find((t: any) => t.teamName === teamName)?.members?.map((m: any) => m.userId) || [];
-      return (await api.put(`/teams/${encodeURIComponent(teamName)}`, { memberIds: members, leaderId })).data;
+      // null clears the leader; undefined would be dropped by JSON serialisation.
+      return (await api.put(`/teams/${encodeURIComponent(teamName)}`, { memberIds: members, leaderId: leaderId ?? null })).data;
     },
     onSuccess: () => { toast.success('Team leader updated'); qc.invalidateQueries({ queryKey: ['teams'] }); },
     onError: (e) => toast.error(getApiError(e, 'Failed to update team leader')),
@@ -414,7 +415,7 @@ export default function TeamPage() {
               <h3 className="text-sm font-medium text-slate-300 mb-2">Team Leader</h3>
               <select
                 value={team.members.find((m: any) => m.memberRole === 'leader')?.userId ?? ''}
-                onChange={(e) => setLeader.mutate({ teamName: team.teamName, leaderId: e.target.value || undefined })}
+                onChange={(e) => setLeader.mutate({ teamName: team.teamName, leaderId: e.target.value || null })}
                 disabled={setLeader.isPending}
                 className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white disabled:opacity-50"
               >
