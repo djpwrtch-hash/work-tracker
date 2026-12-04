@@ -53,8 +53,9 @@ export default function TeamPage() {
   const [showManage, setShowManage] = useState<string | null>(null);
   const [showTasks, setShowTasks] = useState<string | null>(null);
   const [showDashboard, setShowDashboard] = useState<string | null>(null);
-  const [form, setForm] = useState({ teamName: '', memberIds: [] as string[], leaderId: undefined as string | undefined });
-  const [taskForm, setTaskForm] = useState({ title: '', description: '', priority: 'medium', dueDate: '', estimatedHours: '', assigneeIds: [] as string[] });
+  const [form, setForm] = useState({ teamName: '', memberIds: [] as string[], leaderId: undefined as string | undefined, processText: '' });
+  const [taskForm, setTaskForm] = useState({ title: '', description: '', priority: 'medium', dueDate: '', estimatedHours: '', assigneeIds: [] as string[], processIds: [] as string[] });
+  const [manageProcessText, setManageProcessText] = useState('');
   const [error, setError] = useState('');
   const [showExport, setShowExport] = useState(false);
   const [showComments, setShowComments] = useState<string | null>(null);
@@ -152,8 +153,11 @@ export default function TeamPage() {
   });
 
   const createTeam = useMutation({
-    mutationFn: async (d: typeof form) => (await api.post('/teams', d)).data,
-    onSuccess: () => { toast.success('Team created successfully'); qc.invalidateQueries({ queryKey: ['teams'] }); setShowCreate(false); setForm({ teamName: '', memberIds: [], leaderId: undefined }); setError(''); },
+    mutationFn: async (d: typeof form) => {
+      const processes = d.processText.split('\n').map((s) => s.trim()).filter(Boolean);
+      return (await api.post('/teams', { teamName: d.teamName, memberIds: d.memberIds, leaderId: d.leaderId, processes })).data;
+    },
+    onSuccess: () => { toast.success('Team created successfully'); qc.invalidateQueries({ queryKey: ['teams'] }); setShowCreate(false); setForm({ teamName: '', memberIds: [], leaderId: undefined, processText: '' }); setError(''); },
     onError: (e) => { toast.error('Failed to create team'); setError(getApiError(e, 'Failed to create team')); },
   });
 
@@ -210,12 +214,12 @@ export default function TeamPage() {
   const createTeamTask = useMutation({
     mutationFn: async (teamName: string) => {
       const assigneeIds = taskForm.assigneeIds.length > 0 ? taskForm.assigneeIds : (data?.find((t: any) => t.teamName === teamName)?.members?.map((m: any) => m.userId) || []);
-      const payload: any = { title: taskForm.title, description: taskForm.description, priority: taskForm.priority, assigneeIds, teamName };
+      const payload: any = { title: taskForm.title, description: taskForm.description, priority: taskForm.priority, assigneeIds, teamName, processIds: taskForm.processIds };
       if (taskForm.dueDate) payload.dueDate = new Date(taskForm.dueDate).toISOString();
       if (taskForm.estimatedHours) payload.estimatedHours = Number(taskForm.estimatedHours);
       return (await api.post('/tasks', payload)).data;
     },
-    onSuccess: () => { toast.success('Task created successfully'); qc.invalidateQueries({ queryKey: ['teamTasks'] }); qc.invalidateQueries({ queryKey: ['teamDashboardTasks'] }); setShowTasks(null); setTaskForm({ title: '', description: '', priority: 'medium', dueDate: '', estimatedHours: '', assigneeIds: [] }); setError(''); },
+    onSuccess: () => { toast.success('Task created successfully'); qc.invalidateQueries({ queryKey: ['teamTasks'] }); qc.invalidateQueries({ queryKey: ['teamDashboardTasks'] }); setShowTasks(null); setTaskForm({ title: '', description: '', priority: 'medium', dueDate: '', estimatedHours: '', assigneeIds: [], processIds: [] }); setError(''); },
     onError: (e) => { toast.error('Failed to create task'); setError(getApiError(e, 'Failed to create task')); },
   });
 
@@ -229,6 +233,26 @@ export default function TeamPage() {
     onSuccess: () => { toast.success('Team leader updated'); qc.invalidateQueries({ queryKey: ['teams'] }); },
     onError: (e) => toast.error(getApiError(e, 'Failed to update team leader')),
   });
+
+  const saveProcesses = useMutation({
+    mutationFn: async ({ teamName, processText }: { teamName: string; processText: string }) => {
+      const processes = processText.split('\n').map((s) => s.trim()).filter(Boolean);
+      return (await api.put(`/teams/${encodeURIComponent(teamName)}`, { processes })).data;
+    },
+    onSuccess: () => { toast.success('Team processes updated'); qc.invalidateQueries({ queryKey: ['teams'] }); },
+    onError: (e) => toast.error(getApiError(e, 'Failed to update processes')),
+  });
+
+  useEffect(() => {
+    if (!showManage) return;
+    const t = data?.find((x: any) => x.teamName === showManage);
+    setManageProcessText((t?.processes ?? []).map((p: any) => p.label).join('\n'));
+  }, [showManage, data]);
+
+  useEffect(() => {
+    if (!showTasks) return;
+    setTaskForm((f) => ({ ...f, processIds: [] }));
+  }, [showTasks]);
 
   // Director (admin) can delete ANY task; backend enforces requireRole('director').
   const deleteTeamTask = useMutation({
@@ -376,6 +400,11 @@ export default function TeamPage() {
             </select>
             <p className="mt-1.5 text-[11px] text-slate-500">{form.memberIds.length === 0 ? 'Select members to narrow the leader list, or pick anyone as leader.' : 'Leader list shows the selected members.'}</p>
           </div>
+          <div>
+            <label className="block text-sm text-slate-300 mb-1">Project Processes (optional)</label>
+            <p className="text-[11px] text-slate-500 mb-2">One process per line. Each line becomes a checkbox option for tasks in this team only.</p>
+            <textarea value={form.processText} onChange={(e) => setForm({ ...form, processText: e.target.value })} rows={4} placeholder={"Design\nDevelopment\nTesting\nDeployment"} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+          </div>
           <button onClick={() => createTeam.mutate(form)} disabled={!form.teamName || form.memberIds.length === 0 || createTeam.isPending} className="w-full rounded-xl bg-violet-600 hover:bg-violet-700 text-white py-2.5 text-sm font-semibold transition disabled:opacity-50 flex items-center justify-center gap-2">
             {createTeam.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Create Team
           </button>
@@ -426,6 +455,16 @@ export default function TeamPage() {
               </select>
               <p className="mt-1.5 text-[11px] text-slate-500">Only the director can assign or change the team leader.</p>
             </div>
+            {isDirector && (
+              <div>
+                <h3 className="text-sm font-medium text-slate-300 mb-2">Project Processes</h3>
+                <p className="text-[11px] text-slate-500 mb-2">One process per line. Each line becomes a checkbox option for tasks in this team only. Removing a line removes it from task selections.</p>
+                <textarea value={manageProcessText} onChange={(e) => setManageProcessText(e.target.value)} rows={4} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" placeholder={"Design\nDevelopment\nTesting"} />
+                <button onClick={() => saveProcesses.mutate({ teamName: team.teamName, processText: manageProcessText })} disabled={saveProcesses.isPending} className="mt-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 text-sm font-semibold transition disabled:opacity-50 flex items-center gap-2">
+                  {saveProcesses.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Save Processes
+                </button>
+              </div>
+            )}
             <div>
               <h3 className="text-sm font-medium text-slate-300 mb-2">Add Members</h3>
               <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800 p-3 space-y-2">
@@ -475,6 +514,22 @@ export default function TeamPage() {
               })}
             </div>
           </div>
+          {Array.isArray(teamForTasks?.processes) && teamForTasks.processes.length > 0 && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Processes</label>
+              <div className="space-y-1 max-h-32 overflow-y-auto border border-slate-700 rounded-lg p-2 bg-slate-900">
+                {teamForTasks.processes.map((p: any) => {
+                  const checked = taskForm.processIds.includes(p.id);
+                  return (
+                    <label key={p.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-800 cursor-pointer">
+                      <input type="checkbox" checked={checked} onChange={(e) => setTaskForm({ ...taskForm, processIds: e.target.checked ? [...taskForm.processIds, p.id] : taskForm.processIds.filter((id) => id !== p.id) })} className="rounded" />
+                      <span className="text-xs text-white">{p.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
         <div className="space-y-3 max-h-60 overflow-y-auto">
           {teamTasks?.tasks?.length === 0 ? (
@@ -498,6 +553,13 @@ export default function TeamPage() {
                   <span>Progress: <span className="text-slate-300">{task.progressPercent}%</span></span>
                   {task.dueDate ? <span>Due: <span className="text-slate-300">{new Date(task.dueDate).toLocaleDateString()}</span></span> : null}
                 </div>
+                {Array.isArray(task.processes) && task.processes.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {task.processes.map((p: any) => (
+                      <span key={p.processId || p.label} className="inline-flex items-center rounded-md bg-violet-500/10 border border-violet-500/20 px-2 py-0.5 text-[11px] text-violet-300">{p.label}</span>
+                    ))}
+                  </div>
+                )}
               </div>
             ))
           )}

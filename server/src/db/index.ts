@@ -769,6 +769,36 @@ const migrations: Array<{ version: number; name: string; up: () => Promise<void>
       await addColumnIfMissing('tasks', 'team_name', 'team_name VARCHAR(100) NULL');
     },
   },
+  {
+    version: 39,
+    name: 'team-processes-and-task-selections',
+    up: async () => {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS team_processes (
+          id VARCHAR(36) PRIMARY KEY,
+          team_name VARCHAR(100) NOT NULL,
+          label VARCHAR(500) NOT NULL,
+          sort_order INT NOT NULL DEFAULT 0,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          INDEX idx_team_processes_team (team_name, sort_order)
+        )
+      `);
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS task_process_selections (
+          id VARCHAR(36) PRIMARY KEY,
+          task_id VARCHAR(36) NOT NULL,
+          process_id VARCHAR(36) NOT NULL,
+          label_snapshot VARCHAR(500) NOT NULL,
+          sort_order INT NOT NULL DEFAULT 0,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+          FOREIGN KEY (process_id) REFERENCES team_processes(id) ON DELETE CASCADE,
+          INDEX idx_task_process_sel_task (task_id),
+          INDEX idx_task_process_sel_proc (process_id)
+        )
+      `);
+    },
+  },
 ];
 
 await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (

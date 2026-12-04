@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS team_members (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS team_processes (
+  id VARCHAR(36) PRIMARY KEY,
+  team_name VARCHAR(100) NOT NULL,
+  label VARCHAR(500) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_team_processes_team (team_name, sort_order)
+);
+
 CREATE TABLE IF NOT EXISTS refresh_tokens (
   id VARCHAR(36) PRIMARY KEY,
   user_id VARCHAR(36) NOT NULL,
@@ -225,6 +234,19 @@ CREATE TABLE IF NOT EXISTS task_attachments (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
   FOREIGN KEY (uploaded_by_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS task_process_selections (
+  id VARCHAR(36) PRIMARY KEY,
+  task_id VARCHAR(36) NOT NULL,
+  process_id VARCHAR(36) NOT NULL,
+  label_snapshot VARCHAR(500) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+  FOREIGN KEY (process_id) REFERENCES team_processes(id) ON DELETE CASCADE,
+  INDEX idx_task_process_sel_task (task_id),
+  INDEX idx_task_process_sel_proc (process_id)
 );
 
 CREATE TABLE IF NOT EXISTS task_approvals (

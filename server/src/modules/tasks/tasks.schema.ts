@@ -12,6 +12,7 @@ export const createTaskSchema = z.object({
   departmentId: z.string().trim().min(1, 'Invalid department ID').optional(),
   teamName: z.string().trim().min(1, 'Invalid team name').max(200, 'Team name too long').optional(),
   estimatedHours: z.number().min(0, 'Hours must be positive').max(1000, 'Hours too high').optional(),
+  processIds: z.array(z.string().trim().min(1)).max(100).optional(),
 });
 
 export const updateTaskSchema = z.object({

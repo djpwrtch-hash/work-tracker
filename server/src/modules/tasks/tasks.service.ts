@@ -4,7 +4,7 @@ import { getISTDate } from '../../lib/time.js';
 import { sendTaskAssignment } from '../../lib/email.js';
 import { getIO } from '../../lib/socket.js';
 
-function mapTask(t: any) {
+function mapTask(t: any, processes: any[] = []) {
   return {
     id: t.id, title: t.title, description: t.description, priority: t.priority, status: t.status,
     createdById: t.created_by_id, departmentId: t.department_id, teamName: t.team_name,
@@ -12,6 +12,7 @@ function mapTask(t: any) {
     startedAt: t.started_at, completedAt: t.completed_at,
     estimatedHours: t.estimated_hours, actualHours: t.actual_hours,
     createdAt: t.created_at, updatedAt: t.updated_at,
+    processes,
   };
 }
 
@@ -38,6 +39,7 @@ export class TasksService {
         throw new AppError(403, 'You can only assign tasks to members of your own team');
       }
     }
+    let selectedProcesses: any[] = [];
     if (input.teamName) {
       const teamMembers = await db.prepare('SELECT user_id FROM team_members WHERE team_name = ?').all(input.teamName) as any[];
       const teamMemberIds = new Set(teamMembers.map((r: any) => r.user_id));
@@ -49,6 +51,19 @@ export class TasksService {
       if (notInTeam.length > 0) {
         throw new AppError(400, 'All assignees must be members of the selected team');
       }
+      const processIds = Array.isArray(input.processIds) ? [...new Set(input.processIds)].filter((id): id is string => typeof id === 'string') : [];
+      if (processIds.length > 0) {
+        const ph = processIds.map(() => '?').join(',');
+        const rows = await db.prepare(
+          `SELECT id, label, sort_order FROM team_processes WHERE team_name = ? AND id IN (${ph}) ORDER BY sort_order, created_at`
+        ).all(input.teamName, ...processIds) as any[];
+        if (rows.length !== processIds.length) {
+          throw new AppError(400, 'Invalid process selection for this team');
+        }
+        selectedProcesses = rows.map((r: any) => ({ processId: r.id, label: r.label, sortOrder: r.sort_order }));
+      }
+    } else if (Array.isArray(input.processIds) && input.processIds.length > 0) {
+      throw new AppError(400, 'Process selection requires a team');
     }
     return await db.transaction(async () => {
       const id = uuid();
@@ -58,6 +73,14 @@ export class TasksService {
       const tp: any[] = [];
       for (const uid of input.assigneeIds) { tp.push(id, uid); }
       await db.prepare(`INSERT INTO task_assignments (task_id, user_id) VALUES ${taskPh}`).run(...tp);
+
+      for (let i = 0; i < selectedProcesses.length; i++) {
+        const p = selectedProcesses[i];
+        await db.prepare(
+          'INSERT INTO task_process_selections (id, task_id, process_id, label_snapshot, sort_order) VALUES (?, ?, ?, ?, ?)'
+        ).run(uuid(), id, p.processId, p.label, i);
+      }
+
       const task = await db.prepare('SELECT id, title, description, priority, status, created_by_id, department_id, team_name, progress_percent, due_date, started_at, completed_at, estimated_hours, actual_hours, created_at, updated_at FROM tasks WHERE id = ?').get(id) as any;
       const notifPh = input.assigneeIds.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
       const np: any[] = [];
@@ -73,7 +96,7 @@ export class TasksService {
           try { await sendTaskAssignment({ id, title: task.title }, { id: assignee.id, email: assignee.email, firstName: assignee.first_name, lastName: assignee.last_name }); } catch (e: any) { console.error('[Email] Failed:', e.message); }
         }
       }
-      return mapTask(task);
+      return mapTask(task, selectedProcesses);
     })();
   }
 
@@ -139,10 +162,20 @@ export class TasksService {
       : [];
     const creatorMap = new Map(creators.map((c: any) => [c.id, c]));
 
+    const procRows = taskIds.length > 0
+      ? await db.prepare(`SELECT task_id, process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id IN (${taskIds.map(() => '?').join(',')}) ORDER BY sort_order, created_at`).all(...taskIds) as any[]
+      : [];
+    const procMap = new Map<string, any[]>();
+    for (const p of procRows) {
+      const arr = procMap.get(p.task_id) ?? [];
+      arr.push({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order });
+      procMap.set(p.task_id, arr);
+    }
+
     const enriched = tasks.map((t) => {
       const assignees = allAssignees.filter(a => a.task_id === t.id);
       const creator = creatorMap.get(t.created_by_id) as any;
-      return { ...mapTask(t), createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null, assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })) };
+      return { ...mapTask(t, procMap.get(t.id) ?? []), createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null, assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })) };
     });
     return { tasks: enriched, total: count, page, limit };
   }
@@ -167,7 +200,9 @@ export class TasksService {
       requestComment: a.request_comment, reviewedById: a.reviewed_by_id, comment: a.comment,
       requestedAt: a.requested_at, reviewedAt: a.reviewed_at,
     }));
-    return { ...mapTask(t), assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })), comments, approvals };
+    const processes = (await db.prepare('SELECT process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id = ? ORDER BY sort_order, created_at').all(id) as any[])
+      .map((p: any) => ({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order }));
+    return { ...mapTask(t, processes), assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })), comments, approvals };
   }
 
   static async update(id: string, input: any, userId?: string, role?: string) {
