@@ -1,6 +1,7 @@
 import db, { uuid } from '../../db/index.js';
 import { AppError } from '../../lib/app-error.js';
 
+// Normalize team process lines: trim, drop empties/duplicates, preserve order.
 function normalizeProcesses(lines?: string[]): string[] {
   if (!lines) return [];
   const out: string[] = [];
