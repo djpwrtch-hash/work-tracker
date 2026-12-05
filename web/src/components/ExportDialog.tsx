@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { X, FileText, FileSpreadsheet, Download } from 'lucide-react';
-import { formatDate, formatDateTime, exportToCSV, exportToPDF } from '@/lib/utils';
+import { formatDate, formatDateTime, exportToCSV, exportToPDF, formatGender } from '@/lib/utils';
 
 export interface ExportColumn {
   id: string;
@@ -46,7 +46,7 @@ function buildExportRows(data: any[], columns: ExportColumn[], selected: Set<str
   const rows = data.map(row => {
     const obj: Record<string, string> = {};
     for (const col of cols) {
-      obj[col.label] = formatExportValue(row[col.id]);
+      obj[col.label] = col.id === 'gender' ? formatGender(String(row[col.id] ?? '')) : formatExportValue(row[col.id]);
     }
     return obj;
   });

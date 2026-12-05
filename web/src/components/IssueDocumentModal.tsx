@@ -15,6 +15,7 @@ import {
   getPronoun,
 } from '@/lib/documentTemplates';
 import type { DocumentRequest } from '@/types/api';
+import { formatGender } from '@/lib/utils';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -200,7 +201,7 @@ export default function IssueDocumentModal({ doc, onClose }: IssueDocumentModalP
                   className="w-full px-3 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-violet-500"
                 >
                   <option value="">Select...</option>
-                  {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                  {f.options.map((o) => <option key={o} value={o}>{f.key === 'gender' ? formatGender(o) : o}</option>)}
                 </select>
               ) : (
                 <input

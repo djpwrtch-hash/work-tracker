@@ -12,7 +12,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { listenOnSocket } from '@/lib/socket';
 import Avatar from '@/components/Avatar';
-import { statusColor, formatDate, exportToCSV } from '@/lib/utils';
+import { statusColor, formatDate, exportToCSV, formatGender } from '@/lib/utils';
 import { DOC_TYPES, downloadDocumentPdf, downloadDocumentDoc, DocumentDocType } from '@/lib/documentTemplates';
 import type { DocumentRequest, DocumentsResponse, User, Department } from '@/types/api';
 
@@ -163,7 +163,7 @@ export default function EmployeeDatabasePage() {
 
   const profileRows: { label: string; value: string | null | undefined }[] = selected ? [
     { label: 'Date of Birth', value: selected.dob ? formatDate(selected.dob) : null },
-    { label: 'Gender', value: selected.gender },
+    { label: 'Gender', value: formatGender(selected.gender) },
     { label: "Father's Name", value: selected.fatherName },
     { label: 'Nationality', value: selected.nationality },
     { label: 'Qualification', value: selected.qualification },

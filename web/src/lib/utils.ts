@@ -599,6 +599,13 @@ export function displayRole(role: string) {
   return role === 'hr' ? 'HR' : role.charAt(0).toUpperCase() + role.slice(1);
 }
 
+// Stored gender values stay lowercase for API/DB consistency; display them
+// with a capital first letter (male -> Male).
+export function formatGender(gender?: string | null): string {
+  if (!gender) return '';
+  return gender.charAt(0).toUpperCase() + gender.slice(1).toLowerCase();
+}
+
 export async function exportToPDF(data: any[], filename: string, headers: string[], title?: string) {
   const jsPDF = (await import('jspdf')).default;
   const { autoTable } = await import('jspdf-autotable');
