@@ -46,6 +46,9 @@ const Sidebar = ({ mobile = false, nav, pathname, handleMobileClose, user, logou
           <p className="text-xs text-slate-400">{user?.role ? displayRole(user.role) : ''}</p>
         </div>
       </div>
+      <Link to="/privacy-policy" onClick={mobile ? handleMobileClose : undefined} className="flex w-full items-center gap-2 px-3 py-2 text-sm font-medium rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white transition mb-1" aria-label="Privacy Policy">
+        <Shield className="h-4 w-4" />Privacy Policy
+      </Link>
       <button onClick={logout} className="flex w-full items-center gap-2 px-3 py-2 text-sm font-medium rounded-xl text-rose-400 hover:bg-rose-500/10 transition" aria-label="Sign out">
         <LogOut className="h-4 w-4" />Sign Out
       </button>

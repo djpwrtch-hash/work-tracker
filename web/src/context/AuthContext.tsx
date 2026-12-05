@@ -34,7 +34,8 @@ interface AuthCtx {
 
 const AuthContext = createContext<AuthCtx | undefined>(undefined);
 
-const PUBLIC_PATHS = ['/login', '/forgot-password', '/reset-password'];
+const PUBLIC_ONLY_PATHS = ['/login', '/forgot-password', '/reset-password'];
+const PUBLIC_PATHS = [...PUBLIC_ONLY_PATHS, '/privacy-policy'];
 
 function isTokenExpired(token: string): boolean {
   try {
@@ -88,7 +89,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (loading) return;
     const isPublic = PUBLIC_PATHS.includes(pathname);
     if (!user && !isPublic) navigate('/login');
-    else if (user && isPublic) navigate('/dashboard');
+    else if (user && PUBLIC_ONLY_PATHS.includes(pathname)) navigate('/dashboard');
   }, [user, loading, pathname, navigate]);
 
   useEffect(() => {

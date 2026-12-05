@@ -160,8 +160,12 @@ export default function LoginPage() {
           </form>
 
           {!pendingAuthToken && (
-          <div className="mt-4 text-center">
-            <Link to="/forgot-password" className="text-sm text-violet-400 hover:text-violet-300 transition">Forgot password?</Link>
+          <div className="mt-4 text-center space-y-2">
+            <Link to="/forgot-password" className="block text-sm text-violet-400 hover:text-violet-300 transition">Forgot password?</Link>
+            <p className="text-xs text-slate-500">
+              By signing in, you agree to your organization&apos;s use of this system.{' '}
+              <Link to="/privacy-policy" className="text-slate-400 hover:text-violet-300 underline underline-offset-2">Privacy Policy</Link>
+            </p>
           </div>
           )}
 

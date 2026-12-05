@@ -8,6 +8,7 @@ const Index = lazy(() => import('./pages/Index'));
 const Login = lazy(() => import('./pages/Login'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
 const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Attendance = lazy(() => import('./pages/Attendance'));
 const Leaves = lazy(() => import('./pages/Leaves'));
@@ -41,6 +42,7 @@ export default function AppRoutes() {
       <Route path="/login" element={withSuspense(<Login />)} />
       <Route path="/forgot-password" element={withSuspense(<ForgotPassword />)} />
       <Route path="/reset-password" element={withSuspense(<ResetPassword />)} />
+      <Route path="/privacy-policy" element={withSuspense(<PrivacyPolicy />)} />
       <Route path="/dashboard" element={withSuspense(<Dashboard />, <DashboardLoading />)} />
       <Route path="/attendance" element={withSuspense(<Attendance />)} />
       <Route path="/leaves" element={withSuspense(<Leaves />)} />

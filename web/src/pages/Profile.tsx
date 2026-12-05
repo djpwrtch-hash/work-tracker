@@ -1,6 +1,7 @@
 import DashboardLayout from '@/components/DashboardLayout';
 import Avatar from '@/components/Avatar';
 import TwoFactorQR from '@/components/TwoFactorQR';
+import { Link } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
@@ -175,8 +176,13 @@ export default function ProfilePage() {
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
-            <h2 className="text-lg font-bold text-white mb-1">Privacy &amp; Permissions</h2>
-            <p className="text-xs text-slate-500 mb-4">Location and IP logging are managed by your director. Contact them to enable or disable either for your account.</p>
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <h2 className="text-lg font-bold text-white mb-1">Privacy &amp; Permissions</h2>
+                <p className="text-xs text-slate-500">Location and IP logging are managed by your director. Contact them to enable or disable either for your account.</p>
+              </div>
+              <Link to="/privacy-policy" className="text-xs text-violet-400 hover:text-violet-300 whitespace-nowrap">Privacy Policy</Link>
+            </div>
             <div className="space-y-3">
               {[
                 {
