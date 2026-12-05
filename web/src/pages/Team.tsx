@@ -243,10 +243,18 @@ export default function TeamPage() {
     onError: (e) => toast.error(getApiError(e, 'Failed to update processes')),
   });
 
+  const manageProcessInitFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!showManage) return;
+    if (!showManage) {
+      manageProcessInitFor.current = null;
+      return;
+    }
+    // Initialize once per team. A background refetch must not wipe unsaved edits.
+    if (manageProcessInitFor.current === showManage) return;
     const t = data?.find((x: any) => x.teamName === showManage);
-    setManageProcessText((t?.processes ?? []).map((p: any) => p.label).join('\n'));
+    if (!t) return;
+    manageProcessInitFor.current = showManage;
+    setManageProcessText((t.processes ?? []).map((p: any) => p.label).join('\n'));
   }, [showManage, data]);
 
   useEffect(() => {

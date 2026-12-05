@@ -100,7 +100,7 @@ export default function TasksPage() {
   const candidateUsers = useMemo(() => {
     const all: any[] = users?.users ?? [];
     if (!selectedTeam) return all;
-    const team = teams?.teams?.find((t: any) => t.teamName === selectedTeam);
+    const team = (teams ?? []).find((t: any) => t.teamName === selectedTeam);
     const memberIds = new Set((team?.members ?? []).map((m: any) => m.userId));
     return all.filter((u: any) => memberIds.has(u.id));
   }, [selectedTeam, teams, users]);
@@ -312,7 +312,7 @@ export default function TasksPage() {
               <div className="flex items-center gap-2">
                 <select value={selectedTeam} onChange={(e) => { setSelectedTeam(e.target.value); setForm({ ...form, assigneeIds: [] }); }} className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white">
                   <option value="">All users ({users?.users?.length ?? 0})</option>
-                  {(teams?.teams ?? []).map((t: any) => <option key={t.teamName} value={t.teamName}>{t.teamName} ({t.memberCount ?? t.members?.length ?? 0} members)</option>)}
+                  {(teams ?? []).map((t: any) => <option key={t.teamName} value={t.teamName}>{t.teamName} ({t.memberCount ?? t.members?.length ?? 0} members)</option>)}
                 </select>
                 {selectedTeam && <button type="button" onClick={() => { setSelectedTeam(''); setForm({ ...form, assigneeIds: [] }); }} className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded-lg border border-slate-700">Clear</button>}
               </div>

@@ -74,11 +74,20 @@ export class TasksService {
       for (const uid of input.assigneeIds) { tp.push(id, uid); }
       await db.prepare(`INSERT INTO task_assignments (task_id, user_id) VALUES ${taskPh}`).run(...tp);
 
-      for (let i = 0; i < selectedProcesses.length; i++) {
-        const p = selectedProcesses[i];
-        await db.prepare(
-          'INSERT INTO task_process_selections (id, task_id, process_id, label_snapshot, sort_order) VALUES (?, ?, ?, ?, ?)'
-        ).run(uuid(), id, p.processId, p.label, i);
+      try {
+        for (let i = 0; i < selectedProcesses.length; i++) {
+          const p = selectedProcesses[i];
+          await db.prepare(
+            'INSERT INTO task_process_selections (id, task_id, process_id, label_snapshot, sort_order) VALUES (?, ?, ?, ?, ?)'
+          ).run(uuid(), id, p.processId, p.label, i);
+        }
+      } catch (e: any) {
+        // A process line can be removed concurrently after validation; report it
+        // as a normal validation error instead of a raw foreign-key failure.
+        if (e?.code === 'ER_NO_REFERENCED_ROW_2' || e?.errno === 1452) {
+          throw new AppError(400, 'Invalid process selection for this team');
+        }
+        throw e;
       }
 
       const task = await db.prepare('SELECT id, title, description, priority, status, created_by_id, department_id, team_name, progress_percent, due_date, started_at, completed_at, estimated_hours, actual_hours, created_at, updated_at FROM tasks WHERE id = ?').get(id) as any;
@@ -207,7 +216,7 @@ export class TasksService {
 
   static async update(id: string, input: any, userId?: string, role?: string) {
     return await db.transaction(async () => {
-      const existing = await db.prepare('SELECT id, title, status, started_at, created_at, created_by_id FROM tasks WHERE id = ?').get(id) as any;
+      const existing = await db.prepare('SELECT id, title, status, started_at, created_at, created_by_id, team_name FROM tasks WHERE id = ?').get(id) as any;
       if (!existing) throw new AppError(404, 'Task not found');
 
       const isEmployee = role === 'employee';
@@ -217,6 +226,29 @@ export class TasksService {
         if (!isAssignee && existing.created_by_id !== userId) throw new AppError(403, 'You are not assigned to this task');
         const blocked = Object.keys(input).filter((k) => !empAllowed.includes(k) && input[k] !== undefined);
         if (blocked.length > 0) throw new AppError(403, `Employees cannot update: ${blocked.join(', ')}`);
+      }
+
+      // Keep team linkage consistent with task creation rules.
+      const nextTeamName = input.teamName !== undefined ? (input.teamName ?? null) : existing.team_name;
+      if (input.teamName !== undefined && input.teamName !== null) {
+        const count = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(input.teamName) as any).c;
+        if (count === 0) throw new AppError(404, 'Team not found');
+      }
+      const teamChanged = input.teamName !== undefined && (input.teamName ?? null) !== existing.team_name;
+      if (nextTeamName) {
+        let assigneesToCheck: string[] | null = null;
+        if (input.assigneeIds !== undefined) {
+          assigneesToCheck = input.assigneeIds;
+        } else if (teamChanged) {
+          // Moving a task must not leave assignees outside the new team.
+          assigneesToCheck = (await db.prepare('SELECT user_id FROM task_assignments WHERE task_id = ?').all(id) as any[]).map((r: any) => r.user_id);
+        }
+        if (assigneesToCheck && assigneesToCheck.length > 0) {
+          const teamMembers = await db.prepare('SELECT user_id FROM team_members WHERE team_name = ?').all(nextTeamName) as any[];
+          const teamMemberIds = new Set(teamMembers.map((r: any) => r.user_id));
+          const notInTeam = assigneesToCheck.filter((uid: string) => !teamMemberIds.has(uid));
+          if (notInTeam.length > 0) throw new AppError(400, 'All assignees must be members of the selected team');
+        }
       }
 
       const sets = ["updated_at = NOW()"]; const params: any[] = [];
@@ -257,7 +289,15 @@ export class TasksService {
           await db.prepare(`INSERT INTO task_assignments (task_id, user_id) VALUES ${ph}`).run(...p);
         }
       }
-      return mapTask(await db.prepare('SELECT id, title, description, priority, status, created_by_id, department_id, team_name, progress_percent, due_date, started_at, completed_at, estimated_hours, actual_hours, created_at, updated_at FROM tasks WHERE id = ?').get(id));
+      // Process selections belong to the previous team; they no longer apply
+      // once the task is moved to another team (or untagged).
+      if (teamChanged) {
+        await db.prepare('DELETE FROM task_process_selections WHERE task_id = ?').run(id);
+      }
+      const updated = await db.prepare('SELECT id, title, description, priority, status, created_by_id, department_id, team_name, progress_percent, due_date, started_at, completed_at, estimated_hours, actual_hours, created_at, updated_at FROM tasks WHERE id = ?').get(id) as any;
+      const processes = (await db.prepare('SELECT process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id = ? ORDER BY sort_order, created_at').all(id) as any[])
+        .map((p: any) => ({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order }));
+      return mapTask(updated, processes);
     })();
   }
 

@@ -44,7 +44,7 @@ router.post('/', requireRole('director'), validate(createTeamSchema), async (req
   try {
     const team = await TeamsService.create(req.body);
     cache.delContaining('/api/v1/teams');
-    try { await ActivityLogsService.createDiff(req.user!.sub, 'create_team', 'team', req.body.name ?? null, `Created team ${req.body.name ?? ''}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
+    try { await ActivityLogsService.createDiff(req.user!.sub, 'create_team', 'team', req.body.teamName ?? null, `Created team ${req.body.teamName ?? ''}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
     res.status(201).json(team);
   } catch (err) { next(err); }
 });
