@@ -163,15 +163,19 @@ export function EmployeeLeaderboardTable({ data }: { data: any[] }) {
 }
 
 export function ManagerDashboardPanel({ data }: { data: any }) {
+  const dashboard = data ?? {};
+  const teamWorkload = Array.isArray(dashboard.teamWorkload) ? dashboard.teamWorkload : [];
+  const upcomingDeadlines = Array.isArray(dashboard.upcomingDeadlines) ? dashboard.upcomingDeadlines : [];
+  const pendingApprovals = dashboard.pendingApprovals ?? {};
   const stats = [
-    { label: 'Team Size', value: data.teamSize ?? 0, color: 'text-violet-400' },
-    { label: 'Present Today', value: data.presentToday ?? 0, color: 'text-emerald-400' },
+    { label: 'Team Size', value: dashboard.teamSize ?? 0, color: 'text-violet-400' },
+    { label: 'Present Today', value: dashboard.teamAttendanceToday?.present ?? 0, color: 'text-emerald-400' },
     {
       label: 'Pending Approvals',
-      value: (data.pendingApprovals?.tasks ?? 0) + (data.pendingApprovals?.leaves ?? 0) + (data.pendingApprovals?.reports ?? 0),
+      value: (pendingApprovals.tasks ?? 0) + (pendingApprovals.leaves ?? 0) + (pendingApprovals.reports ?? 0),
       color: 'text-amber-400',
     },
-    { label: 'Upcoming Deadlines', value: data.upcomingDeadlines ?? 0, color: 'text-rose-400' },
+    { label: 'Upcoming Deadlines', value: upcomingDeadlines.length, color: 'text-rose-400' },
   ];
 
   return (
@@ -185,7 +189,7 @@ export function ManagerDashboardPanel({ data }: { data: any }) {
         ))}
       </div>
 
-      {data.teamWorkload?.length > 0 && (
+      {teamWorkload.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-white mb-3">Team Workload</h3>
           <div className="overflow-x-auto">
@@ -198,8 +202,8 @@ export function ManagerDashboardPanel({ data }: { data: any }) {
                 </tr>
               </thead>
               <tbody>
-                {data.teamWorkload.map((w: any, i: number) => (
-                  <tr key={i} className="border-b border-slate-800 hover:bg-slate-800/50 transition">
+                {teamWorkload.map((w: any, i: number) => (
+                  <tr key={w.userId ?? i} className="border-b border-slate-800 hover:bg-slate-800/50 transition">
                     <td className="py-2.5 px-3 text-white">{w.name}</td>
                     <td className="py-2.5 px-3 text-slate-300 text-right">{w.activeTasks}</td>
                     <td className="py-2.5 px-3 text-emerald-400 text-right font-medium">{w.completedThisWeek}</td>
@@ -211,15 +215,15 @@ export function ManagerDashboardPanel({ data }: { data: any }) {
         </div>
       )}
 
-      {data.deadlines?.length > 0 && (
+      {upcomingDeadlines.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-white mb-3">Upcoming Deadlines</h3>
           <div className="space-y-2">
-            {data.deadlines.map((d: any, i: number) => (
-              <div key={i} className="flex items-center justify-between bg-slate-800/30 rounded-lg px-4 py-2.5 border border-slate-700/50">
+            {upcomingDeadlines.map((d: any, i: number) => (
+              <div key={d.taskId ?? i} className="flex items-center justify-between bg-slate-800/30 rounded-lg px-4 py-2.5 border border-slate-700/50">
                 <div>
-                  <p className="text-sm text-white">{d.title}</p>
-                  <p className="text-xs text-slate-500">Assignee: {d.assignee}</p>
+                  <p className="text-sm text-white">{d.title ?? 'Untitled task'}</p>
+                  <p className="text-xs text-slate-500">Assignee: {d.assignee ?? 'Unknown'}</p>
                 </div>
                 <span className="text-xs text-amber-400 font-medium whitespace-nowrap">{new Date(d.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
               </div>

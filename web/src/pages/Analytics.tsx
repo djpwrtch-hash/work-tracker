@@ -5,6 +5,7 @@ import { api, analyticsApi } from '@/lib/api';
 import { useState } from 'react';
 import { BarChart3, TrendingUp, Users, CalendarCheck, Briefcase, Zap, Building2, Trophy, LayoutDashboard } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
+import { buildProductivityTrend, getProductivityUserIds } from '@/lib/analyticsProductivity';
 
 const AttendanceTrendsChart = dynamic(() => import('./charts').then(m => m.AttendanceTrendsChart), {
   ssr: false,
@@ -84,31 +85,31 @@ export default function AnalyticsPage() {
     enabled: !loading && canViewAnalytics,
   });
 
-  const { data: overtimeData } = useQuery({
+  const { data: overtimeData, isError: overtimeErr } = useQuery({
     queryKey: ['overtimeAnalytics', leaveYear],
     queryFn: async () => (await api.get('/analytics/overtime', { params: { year: leaveYear } })).data,
     enabled: !loading && canViewAnalytics,
   });
 
-  const { data: productivityData } = useQuery({
+  const { data: productivityData, isError: productivityErr } = useQuery({
     queryKey: ['productivity', selectedUserId],
     queryFn: async () => (await analyticsApi.productivity(selectedUserId ? { userId: selectedUserId } : undefined)).data,
     enabled: !loading && canViewAnalytics,
   });
 
-  const { data: deptPerfData } = useQuery({
+  const { data: deptPerfData, isError: deptPerfErr } = useQuery({
     queryKey: ['departmentPerformance'],
     queryFn: async () => (await analyticsApi.departmentPerformance()).data,
     enabled: !loading && canViewAnalytics,
   });
 
-  const { data: leaderboardData } = useQuery({
+  const { data: leaderboardData, isError: leaderboardErr } = useQuery({
     queryKey: ['employeeProductivity', leaderboardDept],
     queryFn: async () => (await analyticsApi.employeeProductivity(leaderboardDept ? { departmentId: leaderboardDept } : undefined)).data,
     enabled: !loading && canViewAnalytics,
   });
 
-  const { data: managerData } = useQuery({
+  const { data: managerData, isError: managerErr } = useQuery({
     queryKey: ['managerDashboard', user?.id],
     queryFn: async () => (await analyticsApi.managerDashboard(user!.id)).data,
     enabled: !loading && canViewAnalytics,
@@ -116,11 +117,30 @@ export default function AnalyticsPage() {
 
   const showManagerPanel = canViewAnalytics;
 
-  const productivityUsers = productivityData?.users ?? [];
-  const productivityDates = productivityData?.dates ?? [];
-  const productivitySeries = productivityData?.series ?? {};
+  const productivityTrend = buildProductivityTrend(productivityData, selectedUserId);
+  const productivityUsers = productivityTrend.users;
 
-  const analyticsError = trendsErr || deptErr || leaveErr || taskErr;
+  const currentProductivityUserIds = getProductivityUserIds(productivityData);
+  const leaderboardEmployees = Array.isArray(leaderboardData?.employees) ? leaderboardData.employees : [];
+  const leaderboardUserIds = leaderboardEmployees
+    .map((employee: any) => typeof employee.userId === 'string' ? employee.userId : '')
+    .filter(Boolean);
+  const productivityUserOptions = [...new Set([
+    ...currentProductivityUserIds,
+    ...leaderboardUserIds,
+    ...(selectedUserId ? [selectedUserId] : []),
+  ])];
+
+  const analyticsError =
+    trendsErr ||
+    deptErr ||
+    leaveErr ||
+    taskErr ||
+    overtimeErr ||
+    productivityErr ||
+    deptPerfErr ||
+    leaderboardErr ||
+    managerErr;
 
   return (
     <DashboardLayout>
@@ -214,18 +234,12 @@ export default function AnalyticsPage() {
                 className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white"
               >
                 <option value="">All (Top 5)</option>
-                {productivityUsers.map((u: string) => (
+                {productivityUserOptions.map((u: string) => (
                   <option key={u} value={u}>{u}</option>
                 ))}
               </select>
             </div>
-            <ProductivityTrendChart data={productivityDates.map((date: string, i: number) => {
-              const row: any = { date };
-              for (const u of productivityUsers) {
-                row[u] = productivitySeries[u]?.[i] ?? null;
-              }
-              return row;
-            })} users={productivityUsers} />
+            <ProductivityTrendChart data={productivityTrend.data} users={productivityUsers} />
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
