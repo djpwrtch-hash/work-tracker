@@ -44,6 +44,27 @@ async function replaceTeamProcesses(teamName: string, processes: string[]): Prom
 }
 
 export class TeamsService {
+  static async isLeader(teamName: string, userId: string): Promise<boolean> {
+    const row = await db.prepare(
+      "SELECT 1 FROM team_members WHERE team_name = ? AND user_id = ? AND role = 'leader'"
+    ).get(teamName, userId);
+    return !!row;
+  }
+
+  static async listMemberCandidates(teamName: string) {
+    const rows = await db.prepare(
+      `SELECT u.id, u.first_name, u.last_name, u.role
+       FROM users u
+       WHERE u.id NOT IN (SELECT tm.user_id FROM team_members tm WHERE tm.team_name = ?)
+       ORDER BY u.first_name, u.last_name LIMIT 500`
+    ).all(teamName) as any[];
+    return rows.map((r: any) => ({
+      id: r.id,
+      firstName: r.first_name,
+      lastName: r.last_name,
+      role: r.role,
+    }));
+  }
   static async list() {
     const rows = await db.prepare(`SELECT tm.team_name, tm.user_id, u.first_name, u.last_name, u.email, u.role, tm.role as member_role
       FROM team_members tm JOIN users u ON tm.user_id = u.id ORDER BY tm.team_name`).all() as any[];

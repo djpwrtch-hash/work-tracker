@@ -227,4 +227,92 @@ describe('teams API', () => {
     expect(updated.status).toBe(200);
     expect(updated.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('member');
   });
+
+  it('lets HR assign a team leader', async () => {
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(hr.email, 'Password123!');
+    const teamName = `HR Lead ${Date.now()}`;
+
+    await request(app).post('/api/v1/teams').set(authHeader(token))
+      .send({ teamName, memberIds: [leader.id] });
+
+    const updated = await request(app).put(`/api/v1/teams/${encodeURIComponent(teamName)}`).set(authHeader(token))
+      .send({ leaderId: leader.id });
+    expect(updated.status).toBe(200);
+    expect(updated.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('leader');
+  });
+
+  it('lets team leaders add members and update processes only for their team', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const memberToAdd = await createUser({ password: 'Password123!' });
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+    const { token: leaderToken } = await loginAs(leader.email, 'Password123!');
+    const { token: memberToken } = await loginAs(member.email, 'Password123!');
+    const teamName = `Leader Team ${Date.now()}`;
+    const encodedTeamName = encodeURIComponent(teamName);
+
+    await request(app).post('/api/v1/teams').set(authHeader(dirToken))
+      .send({ teamName, memberIds: [leader.id, member.id], leaderId: leader.id, processes: ['Design'] });
+
+    const candidates = await request(app).get(`/api/v1/teams/${encodedTeamName}/member-candidates`).set(authHeader(leaderToken));
+    expect(candidates.status).toBe(200);
+    expect(candidates.body.map((u: any) => u.id)).toContain(memberToAdd.id);
+    expect(candidates.body.find((u: any) => u.id === memberToAdd.id)).not.toHaveProperty('passwordHash');
+
+    const added = await request(app).post(`/api/v1/teams/${encodedTeamName}/members`).set(authHeader(leaderToken))
+      .send({ userIds: [memberToAdd.id] });
+    expect(added.status).toBe(200);
+    expect(added.body.members.map((m: any) => m.userId)).toContain(memberToAdd.id);
+
+    const processUpdate = await request(app).put(`/api/v1/teams/${encodedTeamName}`).set(authHeader(leaderToken))
+      .send({ processes: ['Design', 'Testing', 'Review'] });
+    expect(processUpdate.status).toBe(200);
+    expect(processUpdate.body.processes.map((p: any) => p.label)).toEqual(['Design', 'Testing', 'Review']);
+    expect(processUpdate.body.members.map((m: any) => m.userId)).toEqual(expect.arrayContaining([leader.id, member.id, memberToAdd.id]));
+
+    const nonLeaderAttempt = await request(app).put(`/api/v1/teams/${encodedTeamName}`).set(authHeader(memberToken))
+      .send({ processes: ['Hacked'] });
+    expect(nonLeaderAttempt.status).toBe(403);
+  });
+
+  it('blocks team leaders from rename, member removal, leader changes and team deletion', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const { token: leaderToken } = await loginAs(leader.email, 'Password123!');
+    const teamName = `Leader Restrictions ${Date.now()}`;
+    const encodedTeamName = encodeURIComponent(teamName);
+
+    await request(app).post('/api/v1/teams').set(authHeader(token))
+      .send({ teamName, memberIds: [leader.id, member.id], leaderId: leader.id });
+
+    const renameAttempt = await request(app).put(`/api/v1/teams/${encodedTeamName}`).set(authHeader(leaderToken))
+      .send({ teamName: `${teamName} Renamed` });
+    expect(renameAttempt.status).toBe(403);
+
+    const memberChangeAttempt = await request(app).put(`/api/v1/teams/${encodedTeamName}`).set(authHeader(leaderToken))
+      .send({ memberIds: [leader.id] });
+    expect(memberChangeAttempt.status).toBe(403);
+
+    const leaderChangeAttempt = await request(app).put(`/api/v1/teams/${encodedTeamName}`).set(authHeader(leaderToken))
+      .send({ leaderId: member.id });
+    expect(leaderChangeAttempt.status).toBe(403);
+
+    const removeMemberAttempt = await request(app).delete(`/api/v1/teams/${encodedTeamName}/members`).set(authHeader(leaderToken))
+      .send({ userIds: [member.id] });
+    expect(removeMemberAttempt.status).toBe(403);
+
+    const deleteTeamAttempt = await request(app).delete(`/api/v1/teams/${encodedTeamName}`).set(authHeader(leaderToken));
+    expect(deleteTeamAttempt.status).toBe(403);
+
+    const verify = await request(app).get(`/api/v1/teams/${encodedTeamName}`).set(authHeader(token));
+    expect(verify.status).toBe(200);
+    expect(verify.body.teamName).toBe(teamName);
+    expect(verify.body.members.map((m: any) => m.userId)).toEqual(expect.arrayContaining([leader.id, member.id]));
+    expect(verify.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('leader');
+  });
 });

@@ -46,8 +46,8 @@ export default function TeamPage() {
   const { user, loading } = useAuth();
   const qc = useQueryClient();
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr' || user?.role === 'director' || user?.role === 'hr';
-  // Team creation/editing, leader/process changes and adding members are
-  // available to directors and HR. Destructive actions stay director-only.
+  // Directors/HR manage all teams. Team leaders can add members, edit processes,
+  // and update existing team content, but cannot remove members, rename or delete.
   const isDirector = user?.accessLevel === 'director' || user?.role === 'director';
   const [showCreate, setShowCreate] = useState(false);
   const [teamSearch, setTeamSearch] = useState('');
@@ -73,6 +73,8 @@ export default function TeamPage() {
     enabled: !loading && !!user,
   });
   const { data: users } = useQuery({ queryKey: ['usersList', 100], queryFn: async () => (await api.get('/users?limit=100')).data, enabled: !loading && !!user && isAdmin });
+
+  const canManageTeam = (t: any) => isAdmin || (t?.members ?? []).some((m: any) => m.userId === user?.id && m.memberRole === 'leader');
 
   // Client-side search over project teams (name + member names); does not affect task isolation.
   const filteredTeams = useMemo(() => {
@@ -182,7 +184,7 @@ export default function TeamPage() {
       });
       return { prev };
     },
-    onSuccess: () => { toast.success('Members added successfully'); setShowManage(null); },
+    onSuccess: () => { toast.success('Members added successfully'); qc.invalidateQueries({ queryKey: ['teams'] }); qc.invalidateQueries({ queryKey: ['teamMemberCandidates'] }); setShowManage(null); },
     onError: (_e, _vars, ctx) => { if (ctx?.prev) qc.setQueryData(['teams'], ctx.prev); toast.error('Failed to add members'); setError('Failed to add members'); },
   });
 
@@ -276,7 +278,7 @@ export default function TeamPage() {
     onError: (e) => toast.error(getApiError(e, 'Failed to delete task')),
   });
 
-  // Director-only: rename a team (project name). Cascades to member + task tags server-side.
+  // Director/HR only: rename a team (project name). Cascades to member + task tags server-side.
   const renameTeam = useMutation({
     mutationFn: async ({ teamName, newName }: { teamName: string; newName: string }) =>
       (await api.put(`/teams/${encodeURIComponent(teamName)}`, { teamName: newName })).data,
@@ -293,6 +295,13 @@ export default function TeamPage() {
   });
 
   const team = showManage ? data?.find((t: any) => t.teamName === showManage) : null;
+  const canManageCurrentTeam = canManageTeam(team);
+  const { data: memberCandidates } = useQuery({
+    queryKey: ['teamMemberCandidates', showManage],
+    queryFn: async () => (await api.get(`/teams/${encodeURIComponent(showManage!)}/member-candidates`)).data,
+    enabled: !!showManage && canManageCurrentTeam,
+  });
+  const memberPool = memberCandidates ?? (isAdmin ? (users?.users ?? []) : []);
 
   return (
     <DashboardLayout>
@@ -362,7 +371,7 @@ export default function TeamPage() {
                 <div className="flex flex-wrap gap-1.5 mb-4 pb-4 border-b border-slate-800">
                   <button onClick={() => { setShowTasks(team.teamName); setTaskForm((f) => ({ ...f, assigneeIds: (team.members ?? []).map((m: any) => m.userId) })); }} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Team Tasks"><Briefcase className="h-3.5 w-3.5" />Tasks</button>
                   <button onClick={() => setShowDashboard(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Team Dashboard"><Clock className="h-3.5 w-3.5" />Dashboard</button>
-                  {isAdmin && (
+                  {canManageTeam(team) && (
                     <>
                       <button onClick={() => setShowManage(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Manage Members"><UserPlus className="h-3.5 w-3.5" />Members</button>
                       <button onClick={() => setShowManage(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Edit team name"><Pencil className="h-3.5 w-3.5" />Edit</button>
@@ -453,8 +462,9 @@ export default function TeamPage() {
                 ))}
               </div>
             </div>
-            <div>
-              <h3 className="text-sm font-medium text-slate-300 mb-2">Team Leader</h3>
+            {isAdmin && (
+              <div>
+                <h3 className="text-sm font-medium text-slate-300 mb-2">Team Leader</h3>
               <select
                 value={team.members.find((m: any) => m.memberRole === 'leader')?.userId ?? ''}
                 onChange={(e) => setLeader.mutate({ teamName: team.teamName, leaderId: e.target.value || null })}
@@ -467,8 +477,9 @@ export default function TeamPage() {
                 ))}
               </select>
               <p className="mt-1.5 text-[11px] text-slate-500">Only directors and HR can assign or change the team leader.</p>
-            </div>
-            {isAdmin && (
+              </div>
+            )}
+            {canManageCurrentTeam && (
               <div>
                 <h3 className="text-sm font-medium text-slate-300 mb-2">Project Processes</h3>
                 <p className="text-[11px] text-slate-500 mb-2">One process per line. Each line becomes a checkbox option for tasks in this team only. Removing a line removes it from task selections.</p>
@@ -481,7 +492,7 @@ export default function TeamPage() {
             <div>
               <h3 className="text-sm font-medium text-slate-300 mb-2">Add Members</h3>
               <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800 p-3 space-y-2">
-                {users?.users?.filter((u: any) => !team.members.some((m: any) => m.userId === u.id)).map((u: any) => (
+                {memberPool.filter((u: any) => !team.members.some((m: any) => m.userId === u.id)).map((u: any) => (
                   <label key={u.id} className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer hover:bg-slate-700/50 p-2 rounded-lg">
                     <input type="checkbox" onChange={(e) => { if (e.target.checked) addMembers.mutate({ teamName: team.teamName, userIds: [u.id] }); }} disabled={addMembers.isPending} className="rounded border-slate-600 disabled:opacity-50" />
                     <span>{u.firstName} {u.lastName} ({u.role})</span>
@@ -535,7 +546,21 @@ export default function TeamPage() {
                   const checked = taskForm.processIds.includes(p.id);
                   return (
                     <label key={p.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-800 cursor-pointer">
-                      <input type="checkbox" checked={checked} onChange={(e) => setTaskForm({ ...taskForm, processIds: e.target.checked ? [...taskForm.processIds, p.id] : taskForm.processIds.filter((id) => id !== p.id) })} className="rounded" />
+                      <input type="checkbox" checked={checked} onChange={(e) => {
+                        const checkedNext = e.target.checked;
+                        setTaskForm((f) => {
+                          const processIds = checkedNext ? [...f.processIds, p.id] : f.processIds.filter((id) => id !== p.id);
+                          const processes = teamForTasks?.processes ?? [];
+                          const titleFromProcesses = (ids: string[]) => processes
+                            .filter((proc: any) => ids.includes(proc.id))
+                            .map((proc: any) => proc.label)
+                            .join(', ');
+                          const currentAutoTitle = titleFromProcesses(f.processIds);
+                          const nextAutoTitle = titleFromProcesses(processIds);
+                          const canAutoFillTitle = !f.title.trim() || f.title === currentAutoTitle;
+                          return { ...f, processIds, title: canAutoFillTitle ? nextAutoTitle : f.title };
+                        });
+                      }} className="rounded" />
                       <span className="text-xs text-white">{p.label}</span>
                     </label>
                   );

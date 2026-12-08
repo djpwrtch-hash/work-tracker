@@ -12,6 +12,23 @@ const router = Router();
 
 router.use(authenticate);
 
+function hasElevatedAccess(req: Request): boolean {
+  const accessLevel = req.user?.accessLevel ?? req.user?.role;
+  return accessLevel === 'director' || accessLevel === 'hr';
+}
+
+async function requireTeamEditor(req: Request, res: Response, next: (err?: unknown) => void): Promise<void> {
+  try {
+    if (!req.user) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (hasElevatedAccess(req)) { next(); return; }
+    const teamName = req.params.teamName;
+    if (!teamName) { res.status(400).json({ error: 'Team name is required' }); return; }
+    const isLeader = await TeamsService.isLeader(teamName, req.user.sub);
+    if (!isLeader) { res.status(403).json({ error: 'Insufficient permissions' }); return; }
+    next();
+  } catch (e) { next(e); }
+}
+
 router.get('/', requireRole('director', 'hr'), apiCache({ ttl: 300_000 }), async (_req: Request, res: Response, next) => {
   try {
     const teams = await TeamsService.list();
@@ -40,6 +57,13 @@ router.get('/:teamName', requireRole('director', 'hr'), apiCache({ ttl: 300_000 
   } catch (err) { next(err); }
 });
 
+router.get('/:teamName/member-candidates', requireTeamEditor, async (req: Request, res: Response, next) => {
+  try {
+    const users = await TeamsService.listMemberCandidates(req.params.teamName!);
+    res.json(users);
+  } catch (err) { next(err); }
+});
+
 router.post('/', requireRole('director', 'hr'), validate(createTeamSchema), async (req: Request, res: Response, next) => {
   try {
     const team = await TeamsService.create(req.body);
@@ -49,8 +73,15 @@ router.post('/', requireRole('director', 'hr'), validate(createTeamSchema), asyn
   } catch (err) { next(err); }
 });
 
-router.put('/:teamName', requireRole('director', 'hr'), validate(updateTeamSchema), async (req: Request, res: Response, next) => {
+router.put('/:teamName', requireTeamEditor, validate(updateTeamSchema), async (req: Request, res: Response, next) => {
   try {
+    if (!hasElevatedAccess(req)) {
+      const blocked = ['teamName', 'memberIds', 'leaderId'].filter((k) => req.body?.[k] !== undefined);
+      if (blocked.length > 0) {
+        res.status(403).json({ error: `Team leaders cannot change: ${blocked.join(', ')}` });
+        return;
+      }
+    }
     const team = await TeamsService.update(req.params.teamName!, req.body);
     cache.delContaining('/api/v1/teams');
     const renamed = req.body?.teamName && req.body.teamName !== req.params.teamName;
@@ -60,7 +91,7 @@ router.put('/:teamName', requireRole('director', 'hr'), validate(updateTeamSchem
   } catch (err) { next(err); }
 });
 
-router.post('/:teamName/members', requireRole('director', 'hr'), validate(addMembersSchema), async (req: Request, res: Response, next) => {
+router.post('/:teamName/members', requireTeamEditor, validate(addMembersSchema), async (req: Request, res: Response, next) => {
   try {
     const team = await TeamsService.addMembers(req.params.teamName!, req.body.userIds);
     cache.delContaining('/api/v1/teams');
