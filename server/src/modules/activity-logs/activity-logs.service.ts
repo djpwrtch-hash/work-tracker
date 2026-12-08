@@ -41,8 +41,11 @@ export class ActivityLogsService {
     }
     // Director may have disabled IP logging for this user — store NULL instead of the request IP
     const effectiveIp = ipEnabled ? (ipAddress ?? null) : null;
+    // entity_id accepts name-based IDs as well as UUIDs; never let an oversized
+    // identifier make an activity-log insert fail.
+    const safeEntityId = entityId == null ? null : entityId.slice(0, 255);
     await db.prepare('INSERT INTO activity_logs (id, actor_id, actor_email, action, entity_type, entity_id, new_values, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, userId, actorEmail, action, entityType ?? null, entityId ?? null, details ? JSON.stringify(details) : null, effectiveIp);
+      .run(id, userId, actorEmail, action, entityType ?? null, safeEntityId, details ? JSON.stringify(details) : null, effectiveIp);
     return await this.getById(id);
   }
 

@@ -361,7 +361,7 @@ CREATE TABLE IF NOT EXISTS activity_logs (
   actor_email VARCHAR(255),
   action VARCHAR(100) NOT NULL,
   entity_type VARCHAR(50) NOT NULL,
-  entity_id VARCHAR(36),
+  entity_id VARCHAR(255),
   old_values TEXT,
   new_values TEXT,
   ip_address VARCHAR(45),

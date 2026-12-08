@@ -799,6 +799,14 @@ const migrations: Array<{ version: number; name: string; up: () => Promise<void>
       `);
     },
   },
+  {
+    version: 40,
+    name: 'activity-log-entity-id-widen',
+    up: async () => {
+      // Many entity IDs are name keys (e.g. team_name, up to 200 chars), not UUIDs.
+      await db.exec('ALTER TABLE activity_logs MODIFY COLUMN entity_id VARCHAR(255) NULL');
+    },
+  },
 ];
 
 await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
