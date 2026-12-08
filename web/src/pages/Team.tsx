@@ -46,7 +46,8 @@ export default function TeamPage() {
   const { user, loading } = useAuth();
   const qc = useQueryClient();
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr' || user?.role === 'director' || user?.role === 'hr';
-  // Team editing (create/update/leader/members/delete) is director-only.
+  // Team creation/editing, leader/process changes and adding members are
+  // available to directors and HR. Destructive actions stay director-only.
   const isDirector = user?.accessLevel === 'director' || user?.role === 'director';
   const [showCreate, setShowCreate] = useState(false);
   const [teamSearch, setTeamSearch] = useState('');
@@ -223,7 +224,7 @@ export default function TeamPage() {
     onError: (e) => { toast.error('Failed to create task'); setError(getApiError(e, 'Failed to create task')); },
   });
 
-  // Director-only: assign or change the team leader after the team was created.
+  // Directors and HR can assign or change the team leader after the team was created.
   const setLeader = useMutation({
     mutationFn: async ({ teamName, leaderId }: { teamName: string; leaderId?: string | null }) => {
       const members = data?.find((t: any) => t.teamName === teamName)?.members?.map((m: any) => m.userId) || [];
@@ -306,7 +307,7 @@ export default function TeamPage() {
           {isAdmin && (
             <div className="flex gap-2">
               <button onClick={() => setShowExport(true)} className="flex items-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2.5 text-sm font-medium transition border border-slate-700"><Download className="h-4 w-4" />Export</button>
-              {isDirector && (
+              {isAdmin && (
                 <button onClick={() => setShowCreate(true)} className="flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 text-sm font-semibold transition">
                   <Plus className="h-4 w-4" />New Team
                 </button>
@@ -361,12 +362,14 @@ export default function TeamPage() {
                 <div className="flex flex-wrap gap-1.5 mb-4 pb-4 border-b border-slate-800">
                   <button onClick={() => { setShowTasks(team.teamName); setTaskForm((f) => ({ ...f, assigneeIds: (team.members ?? []).map((m: any) => m.userId) })); }} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Team Tasks"><Briefcase className="h-3.5 w-3.5" />Tasks</button>
                   <button onClick={() => setShowDashboard(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Team Dashboard"><Clock className="h-3.5 w-3.5" />Dashboard</button>
-                  {isDirector && (
+                  {isAdmin && (
                     <>
                       <button onClick={() => setShowManage(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Manage Members"><UserPlus className="h-3.5 w-3.5" />Members</button>
                       <button onClick={() => setShowManage(team.teamName)} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium" aria-label="Edit team name"><Pencil className="h-3.5 w-3.5" />Edit</button>
-                      <button onClick={async () => { if (await confirm({ title: 'Delete Team', message: 'This will permanently remove this team and all its members. Continue?', variant: 'danger', confirmText: 'Delete' })) deleteTeam.mutate(team.teamName); }} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition text-xs font-medium" aria-label="Delete Team"><Trash2 className="h-3.5 w-3.5" />Delete</button>
                     </>
+                  )}
+                  {isDirector && (
+                    <button onClick={async () => { if (await confirm({ title: 'Delete Team', message: 'This will permanently remove this team and all its members. Continue?', variant: 'danger', confirmText: 'Delete' })) deleteTeam.mutate(team.teamName); }} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition text-xs font-medium" aria-label="Delete Team"><Trash2 className="h-3.5 w-3.5" />Delete</button>
                   )}
                 </div>
                 <div className="space-y-2">
@@ -423,7 +426,7 @@ export default function TeamPage() {
         {error && <div className="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-sm rounded-xl px-4 py-3 mb-4">{error}</div>}
         {team && (
           <div className="space-y-4">
-            {isDirector && (
+            {isAdmin && (
               <div>
                 <h3 className="text-sm font-medium text-slate-300 mb-2">Team Name</h3>
                 <TeamNameEditor
@@ -443,7 +446,9 @@ export default function TeamPage() {
                       <div className="h-7 w-7 rounded-lg bg-slate-700 flex items-center justify-center text-slate-400 text-xs font-bold">{m.firstName[0]}{m.lastName[0]}</div>
                       <span className="text-sm text-slate-300">{m.firstName} {m.lastName}</span>
                     </div>
-                    <button onClick={() => removeMembers.mutate({ teamName: team.teamName, userIds: [m.userId] })} disabled={removeMembers.isPending} className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition disabled:opacity-50 disabled:cursor-not-allowed"><UserMinus className="h-4 w-4" /></button>
+                    {isDirector && (
+                      <button onClick={() => removeMembers.mutate({ teamName: team.teamName, userIds: [m.userId] })} disabled={removeMembers.isPending} className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 transition disabled:opacity-50 disabled:cursor-not-allowed"><UserMinus className="h-4 w-4" /></button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -461,9 +466,9 @@ export default function TeamPage() {
                   <option key={m.userId} value={m.userId}>{m.firstName} {m.lastName}</option>
                 ))}
               </select>
-              <p className="mt-1.5 text-[11px] text-slate-500">Only the director can assign or change the team leader.</p>
+              <p className="mt-1.5 text-[11px] text-slate-500">Only directors and HR can assign or change the team leader.</p>
             </div>
-            {isDirector && (
+            {isAdmin && (
               <div>
                 <h3 className="text-sm font-medium text-slate-300 mb-2">Project Processes</h3>
                 <p className="text-[11px] text-slate-500 mb-2">One process per line. Each line becomes a checkbox option for tasks in this team only. Removing a line removes it from task selections.</p>

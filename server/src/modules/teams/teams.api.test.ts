@@ -86,7 +86,29 @@ describe('teams API', () => {
     expect(outsiderList.body.tasks).toHaveLength(0);
   });
 
-  it('lets only a director rename a team, preserving members + re-tagging tasks', async () => {
+  it('lets HR create a team and add members', async () => {
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const member1 = await createUser({ password: 'Password123!' });
+    const member2 = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(hr.email, 'Password123!');
+    const teamName = `HR Team ${Date.now()}`;
+
+    const created = await request(app)
+      .post('/api/v1/teams')
+      .set(authHeader(token))
+      .send({ teamName, memberIds: [member1.id], leaderId: member1.id });
+    expect(created.status).toBe(201);
+    expect(created.body.teamName).toBe(teamName);
+
+    const added = await request(app)
+      .post(`/api/v1/teams/${encodeURIComponent(teamName)}/members`)
+      .set(authHeader(token))
+      .send({ userIds: [member2.id] });
+    expect(added.status).toBe(200);
+    expect(added.body.members.map((m: any) => m.userId)).toEqual(expect.arrayContaining([member1.id, member2.id]));
+  });
+
+  it('lets HR rename a team, preserving members + re-tagging tasks', async () => {
     const director = await createUser({ role: 'director', password: 'Password123!' });
     const hr = await createUser({ role: 'hr', password: 'Password123!' });
     const member = await createUser({ password: 'Password123!' });
@@ -99,12 +121,8 @@ describe('teams API', () => {
     const task = await request(app).post('/api/v1/tasks').set(authHeader(dirToken)).send({ title: 'T', assigneeIds: [member.id], teamName: oldName });
     expect(task.status).toBe(201);
 
-    // non-director cannot rename
-    const hrAttempt = await request(app).put(`/api/v1/teams/${encodeURIComponent(oldName)}`).set(authHeader(hrToken)).send({ teamName: newName });
-    expect(hrAttempt.status).toBe(403);
-
-    // director renames
-    const renamed = await request(app).put(`/api/v1/teams/${encodeURIComponent(oldName)}`).set(authHeader(dirToken)).send({ teamName: newName });
+    // HR can rename as part of team editing.
+    const renamed = await request(app).put(`/api/v1/teams/${encodeURIComponent(oldName)}`).set(authHeader(hrToken)).send({ teamName: newName });
     expect(renamed.status).toBe(200);
     expect(renamed.body.teamName).toBe(newName);
     expect(renamed.body.members.map((m: any) => m.userId)).toContain(member.id);
