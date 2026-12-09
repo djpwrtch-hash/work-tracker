@@ -257,13 +257,13 @@ export default function AnalyticsPage() {
             </div>
             {taskTimeTeam && (
               <p className="text-xs text-slate-400 mb-4">
-                Showing task time stats for <span className="text-white font-semibold">{taskTimeTeam}</span>. Task time is tracked per task and excludes attendance working hours.
+                Showing task time stats for <span className="text-white font-semibold">{taskTimeTeam}</span>. Task time is measured from first assignment to project completion; attendance working hours are not included.
               </p>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-slate-800 rounded-xl p-4 text-center">
                 <p className="text-lg font-bold text-white">{formatDurationHours(taskTimeData?.sumTaskHours ?? 0)}</p>
-                <p className="text-xs text-slate-400 mt-1">Sum of task hours</p>
+                <p className="text-xs text-slate-400 mt-1">Project task hours</p>
               </div>
               <div className="bg-slate-800 rounded-xl p-4 text-center">
                 <p className="text-lg font-bold text-white">{formatDurationHours(taskTimeData?.averagePerMember ?? 0)}</p>
