@@ -627,29 +627,61 @@ export class AnalyticsService {
       return Number.isNaN(date.getTime()) ? null : date;
     };
 
-    const durationHours = (task: any): number => {
-      if (task.status === 'in_progress') {
-        const startedAt = safeDate(task.started_at) ?? safeDate(task.created_at);
-        if (!startedAt) return 0;
-        return Math.max(0, (at.getTime() - startedAt.getTime()) / 3_600_000);
-      }
-
-      if (task.status === 'completed') {
-        const recordedHours = task.actual_hours === null || task.actual_hours === undefined
-          ? null
-          : Number(task.actual_hours);
-        if (recordedHours !== null && Number.isFinite(recordedHours)) return Math.max(0, recordedHours);
-
-        const startedAt = safeDate(task.started_at) ?? safeDate(task.created_at);
-        const completedAt = safeDate(task.completed_at);
-        if (!startedAt || !completedAt) return 0;
-        return Math.max(0, (completedAt.getTime() - startedAt.getTime()) / 3_600_000);
-      }
-
-      return 0;
-    };
-
     const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+    // Task hours are measured per project (team): wall-clock hours from the
+    // first task assignment to the project completion (or `now` while in progress).
+    const byTeam = new Map<string, any[]>();
+    for (const task of tasks) {
+      const teamKey = task.team_name ?? '';
+      if (!byTeam.has(teamKey)) byTeam.set(teamKey, []);
+      byTeam.get(teamKey)!.push(task);
+    }
+
+    const taskStartByTaskId = new Map<string, Date>();
+    if (tasks.length > 0) {
+      const taskIdPlaceholders = tasks.map(() => '?').join(',');
+      const assignmentRows = await db.prepare(`
+        SELECT task_id, MIN(assigned_at) AS assigned_at
+        FROM task_assignments
+        WHERE task_id IN (${taskIdPlaceholders})
+        GROUP BY task_id
+      `).all(...tasks.map((task) => task.id)) as any[];
+      for (const row of assignmentRows) {
+        const assignedAt = safeDate(row.assigned_at);
+        if (assignedAt) taskStartByTaskId.set(row.task_id, assignedAt);
+      }
+    }
+
+    let sumTaskHours = 0;
+    for (const teamTasks of byTeam.values()) {
+      const taskStarts = teamTasks.map((task) => {
+        const candidates = [
+          taskStartByTaskId.get(task.id) ?? null,
+          safeDate(task.started_at) ?? null,
+          safeDate(task.created_at) ?? null,
+        ];
+        return candidates.reduce<Date | null>(
+          (min, date) => (!date ? min : (!min || date.getTime() < min.getTime() ? date : min)),
+          null,
+        );
+      });
+      const starts = taskStarts.filter((date): date is Date => !!date);
+      if (starts.length === 0) continue;
+      const firstStartedAt = starts.reduce((min, date) => (date.getTime() < min.getTime() ? date : min), starts[0]!);
+      const hasInProgress = teamTasks.some((task) => task.status === 'in_progress');
+      const completions = teamTasks
+        .filter((task) => task.status === 'completed')
+        .map((task) => safeDate(task.completed_at))
+        .filter((date): date is Date => !!date);
+      const projectEnd = hasInProgress
+        ? at
+        : completions.length > 0
+          ? new Date(Math.max(...completions.map((date) => date.getTime())))
+          : at;
+      sumTaskHours += Math.max(0, (projectEnd.getTime() - firstStartedAt.getTime()) / 3_600_000);
+    }
+
     const inProgress = tasks.filter((task: any) => task.status === 'in_progress').length;
     const completedWithDuration = tasks.filter((task: any) =>
       task.status === 'completed' && (
@@ -657,7 +689,6 @@ export class AnalyticsService {
         (!!safeDate(task.started_at) && !!safeDate(task.completed_at))
       )
     ).length;
-    const sumTaskHours = tasks.reduce((sum: number, task: any) => sum + durationHours(task), 0);
     const memberCount = new Set(memberRows.map((row: any) => row.user_id).filter(Boolean)).size;
 
     return {
