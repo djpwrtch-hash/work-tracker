@@ -7,7 +7,7 @@ import { statusColor, displayRole, formatDateTime } from '@/lib/utils';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Users, Plus, Loader2, UserMinus, UserPlus, Trash2, Briefcase, Clock, CheckCircle2, Download, MessageSquare, Send, Pencil, Search, X } from 'lucide-react';
 import { useConfirm } from '@/components/ConfirmDialog';
-import { formatDurationHours, getTaskDurationHours } from '@/lib/taskTime';
+import { formatDurationHours, formatTaskDateTime, getTaskDurationHours } from '@/lib/taskTime';
 import { useNow } from '@/lib/useNow';
 import { toast } from 'sonner';
 import { dynamic } from '@/lib/dynamic';
@@ -662,7 +662,7 @@ export default function TeamPage() {
         </div>
       </Modal>
 
-      <Modal open={!!showDashboard} onClose={() => setShowDashboard(null)} maxWidth="max-w-3xl" title={showDashboard ? `${showDashboard} Dashboard` : ''}>
+      <Modal open={!!showDashboard} onClose={() => setShowDashboard(null)} maxWidth="max-w-5xl" title={showDashboard ? `${showDashboard} Dashboard` : ''}>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div className="bg-slate-800 rounded-xl p-4">
             <div className="flex items-center gap-2 mb-2"><Briefcase className="h-4 w-4 text-violet-400" /><span className="text-sm text-slate-400">Total Tasks</span></div>
@@ -735,8 +735,10 @@ export default function TeamPage() {
                     <th className="px-3 py-2 font-medium">Status</th>
                     <th className="px-3 py-2 font-medium">Task Time</th>
                     <th className="px-3 py-2 font-medium">Assigned to</th>
+                    <th className="px-3 py-2 font-medium">Assigned At</th>
                     <th className="px-3 py-2 font-medium">Assigned by</th>
                     <th className="px-3 py-2 font-medium">Due</th>
+                    <th className="px-3 py-2 font-medium">Completed At</th>
                     <th className="px-3 py-2 font-medium">Progress</th>
                     {isDirector && <th className="px-3 py-2 font-medium"><span className="sr-only">Actions</span></th>}
                   </tr>
@@ -752,8 +754,16 @@ export default function TeamPage() {
                       <td className="px-3 py-2"><span className="capitalize">{String(task.status).replace('_', ' ')}</span></td>
                       <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatDurationHours(getTaskDurationHours(task, taskTimeNow))}</td>
                       <td className="px-3 py-2">{task.assignees?.map((a: any) => `${a.firstName} ${a.lastName}`).join(', ') || '-'}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{task.assignedAt ? formatTaskDateTime(task.assignedAt) : '-'}</td>
                       <td className="px-3 py-2">{task.createdByName || '-'}</td>
                       <td className="px-3 py-2">{task.dueDate ? new Date(task.dueDate).toLocaleDateString() : '-'}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {task.completedAt
+                          ? formatTaskDateTime(task.completedAt)
+                          : task.status === 'in_progress'
+                            ? <span className="text-amber-400">In progress</span>
+                            : '-'}
+                      </td>
                       <td className="px-3 py-2">
                         <div className="flex items-center gap-2 min-w-[110px]">
                           <div className="flex-1 h-1.5 bg-slate-700 rounded-full overflow-hidden"><div className="h-full bg-violet-500 rounded-full" style={{ width: `${task.progressPercent}%` }} /></div>

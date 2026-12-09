@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDurationHours, formatTaskDuration, getTaskDurationHours } from './taskTime';
+import { formatDurationHours, formatTaskDateTime, formatTaskDuration, getTaskDurationHours } from './taskTime';
 
 describe('getTaskDurationHours', () => {
   it('returns zero for tasks that are not running or completed', () => {
@@ -51,5 +51,32 @@ describe('formatTaskDuration', () => {
     const startedAt = '2026-12-09T09:00:00Z';
     const now = new Date('2026-12-09T09:00:05Z');
     expect(formatTaskDuration({ status: 'in_progress', startedAt }, now)).toBe('0h 0m 5s');
+  });
+});
+
+describe('formatTaskDateTime', () => {
+  it('returns a dash for empty or invalid values', () => {
+    expect(formatTaskDateTime(null)).toBe('-');
+    expect(formatTaskDateTime(undefined)).toBe('-');
+    expect(formatTaskDateTime('')).toBe('-');
+    expect(formatTaskDateTime('not-a-date')).toBe('-');
+  });
+
+  it('formats server UTC timestamps without timezone suffixes', () => {
+    const out = formatTaskDateTime('2026-12-09 09:30:00');
+    expect(out).not.toBe('-');
+    expect(out).toContain('2026');
+    expect(out).toContain('Dec');
+  });
+
+  it('formats ISO timestamps with timezone information', () => {
+    const out = formatTaskDateTime('2026-12-09T09:30:00Z');
+    expect(out).not.toBe('-');
+    expect(out).toContain('2026');
+  });
+
+  it('formats Date instances', () => {
+    const out = formatTaskDateTime(new Date('2026-12-09T09:30:00Z'));
+    expect(out).not.toBe('-');
   });
 });

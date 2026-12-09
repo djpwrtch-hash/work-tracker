@@ -108,6 +108,7 @@ describe('task time', () => {
     });
     expect(created.status).toBe(201);
     expect(created.body.status).toBe('in_progress');
+    expect(created.body.assignedAt).toBeTruthy();
     expect(created.body.startedAt).toBeTruthy();
     expect(created.body.completedAt).toBeNull();
     expect(created.body.actualHours).toBeNull();

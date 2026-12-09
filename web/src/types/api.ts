@@ -79,6 +79,9 @@ export interface Task {
   estimatedHours: number | null;
   actualHours: number | null;
   dueDate: string | null;
+  assignedAt?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

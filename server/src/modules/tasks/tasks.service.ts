@@ -4,11 +4,12 @@ import { getISTDate } from '../../lib/time.js';
 import { sendTaskAssignment } from '../../lib/email.js';
 import { getIO } from '../../lib/socket.js';
 
-function mapTask(t: any, processes: any[] = []) {
+function mapTask(t: any, processes: any[] = [], assignedAt: any = null) {
   return {
     id: t.id, title: t.title, description: t.description, priority: t.priority, status: t.status,
     createdById: t.created_by_id, departmentId: t.department_id, teamName: t.team_name,
     progressPercent: t.progress_percent, dueDate: t.due_date,
+    assignedAt: assignedAt ?? null,
     startedAt: t.started_at, completedAt: t.completed_at,
     estimatedHours: t.estimated_hours == null ? null : Number(t.estimated_hours),
     actualHours: t.actual_hours == null ? null : Number(t.actual_hours),
@@ -99,14 +100,15 @@ export class TasksService {
       }
       await db.prepare(`INSERT INTO notifications (id, recipient_id, sender_id, title, message, type, link) VALUES ${notifPh}`).run(...np);
 
+      let firstAssignment: any = null;
       if (input.assigneeIds.length > 0) {
-        const placeholders = input.assigneeIds.map(() => '?').join(',');
-        const assignees = await db.prepare(`SELECT id, email, first_name, last_name FROM users WHERE id IN (${placeholders})`).all(...input.assigneeIds) as any[];
+        const assignees = await db.prepare(`SELECT ta.task_id, ta.user_id, ta.assigned_at, u.id, u.email, u.first_name, u.last_name FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id = ?`).all(id) as any[];
+        firstAssignment = assignees[0] ?? null;
         for (const assignee of assignees) {
-          try { await sendTaskAssignment({ id, title: task.title }, { id: assignee.id, email: assignee.email, firstName: assignee.first_name, lastName: assignee.last_name }); } catch (e: any) { console.error('[Email] Failed:', e.message); }
+          try { await sendTaskAssignment({ id, title: task.title }, { id: assignee.user_id, email: assignee.email, firstName: assignee.first_name, lastName: assignee.last_name }); } catch (e: any) { console.error('[Email] Failed:', e.message); }
         }
       }
-      return mapTask(task, selectedProcesses);
+      return mapTask(task, selectedProcesses, firstAssignment?.assigned_at ?? task.created_at);
     })();
   }
 
@@ -163,7 +165,7 @@ export class TasksService {
     // Optimize: Batch fetch assignees instead of N+1 queries
     if (tasks.length === 0) return { tasks: [], total: count, page, limit };
     const taskIds = tasks.map(t => t.id);
-    const assigneesStmt = db.prepare(`SELECT ta.task_id, ta.user_id, u.first_name, u.last_name, u.employee_id FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id IN (${taskIds.map(() => '?').join(',')})`);
+    const assigneesStmt = db.prepare(`SELECT ta.task_id, ta.user_id, ta.assigned_at, u.first_name, u.last_name, u.employee_id FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id IN (${taskIds.map(() => '?').join(',')}) ORDER BY ta.task_id, ta.assigned_at ASC`);
     const allAssignees = await assigneesStmt.all(...taskIds) as any[];
 
     const creatorIds = [...new Set(tasks.map((t) => t.created_by_id).filter(Boolean))];
@@ -185,7 +187,8 @@ export class TasksService {
     const enriched = tasks.map((t) => {
       const assignees = allAssignees.filter(a => a.task_id === t.id);
       const creator = creatorMap.get(t.created_by_id) as any;
-      return { ...mapTask(t, procMap.get(t.id) ?? []), createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null, assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })) };
+      const taskAssignedAt = assignees[0]?.assigned_at ?? t.created_at;
+      return { ...mapTask(t, procMap.get(t.id) ?? [], taskAssignedAt), createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null, assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })) };
     });
     return { tasks: enriched, total: count, page, limit };
   }
@@ -203,7 +206,8 @@ export class TasksService {
       }
       if (!allowed) throw new AppError(403, 'Forbidden');
     }
-    const assignees = await db.prepare(`SELECT ta.user_id, u.first_name, u.last_name, u.employee_id FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id = ?`).all(id);
+    const assignees = await db.prepare(`SELECT ta.task_id, ta.user_id, ta.assigned_at, u.first_name, u.last_name, u.employee_id FROM task_assignments ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id = ?`).all(id);
+    const taskAssignment = (assignees[0] ?? null) as any;
     const comments = await db.prepare('SELECT tc.*, u.first_name, u.last_name FROM task_comments tc JOIN users u ON tc.author_id = u.id WHERE tc.task_id = ? ORDER BY tc.created_at ASC, tc.id ASC').all(id);
     const approvals = (await db.prepare('SELECT * FROM task_approvals WHERE task_id = ? ORDER BY requested_at DESC').all(id) as any[]).map((a: any) => ({
       id: a.id, taskId: a.task_id, requestedById: a.requested_by_id, status: a.status,
@@ -212,7 +216,7 @@ export class TasksService {
     }));
     const processes = (await db.prepare('SELECT process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id = ? ORDER BY sort_order, created_at').all(id) as any[])
       .map((p: any) => ({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order }));
-    return { ...mapTask(t, processes), assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id })), comments, approvals };
+    return { ...mapTask(t, processes, taskAssignment?.assigned_at ?? t.created_at), assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })), comments, approvals };
   }
 
   static async update(id: string, input: any, userId?: string, role?: string) {
@@ -327,7 +331,9 @@ export class TasksService {
       const updated = await db.prepare('SELECT id, title, description, priority, status, created_by_id, department_id, team_name, progress_percent, due_date, started_at, completed_at, estimated_hours, actual_hours, created_at, updated_at FROM tasks WHERE id = ?').get(id) as any;
       const processes = (await db.prepare('SELECT process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id = ? ORDER BY sort_order, created_at').all(id) as any[])
         .map((p: any) => ({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order }));
-      return mapTask(updated, processes);
+      const taskAssignments = await db.prepare('SELECT task_id, user_id, assigned_at FROM task_assignments WHERE task_id = ?').all(id) as any[];
+      const taskAssignedAt = taskAssignments[0]?.assigned_at ?? updated.created_at;
+      return mapTask(updated, processes, taskAssignedAt);
     })();
   }
 

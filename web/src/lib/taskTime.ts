@@ -45,3 +45,15 @@ export function formatDurationHours(hours: number | null | undefined): string {
 export function formatTaskDuration(task: TaskTimeFields, now: Date = new Date()): string {
   return formatDurationHours(getTaskDurationHours(task, now));
 }
+
+export function formatTaskDateTime(value: string | Date | null | undefined): string {
+  const parsed = parseServerTime(value);
+  if (!parsed) return '-';
+  return parsed.toLocaleString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
