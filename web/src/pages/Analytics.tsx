@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { BarChart3, TrendingUp, Users, CalendarCheck, Briefcase, Zap, Building2, Trophy, LayoutDashboard } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
 import { buildProductivityTrend, getProductivityUserIds } from '@/lib/analyticsProductivity';
+import { formatDurationHours } from '@/lib/taskTime';
 
 const AttendanceTrendsChart = dynamic(() => import('./charts').then(m => m.AttendanceTrendsChart), {
   ssr: false,
@@ -85,6 +86,13 @@ export default function AnalyticsPage() {
     enabled: !loading && canViewAnalytics,
   });
 
+  const { data: taskTimeData, isError: taskTimeErr } = useQuery({
+    queryKey: ['taskTimeAnalytics'],
+    queryFn: async () => (await api.get('/analytics/task-time')).data,
+    enabled: !loading && canViewAnalytics,
+    refetchInterval: 1000,
+  });
+
   const { data: overtimeData, isError: overtimeErr } = useQuery({
     queryKey: ['overtimeAnalytics', leaveYear],
     queryFn: async () => (await api.get('/analytics/overtime', { params: { year: leaveYear } })).data,
@@ -136,6 +144,7 @@ export default function AnalyticsPage() {
     deptErr ||
     leaveErr ||
     taskErr ||
+    taskTimeErr ||
     overtimeErr ||
     productivityErr ||
     deptPerfErr ||
@@ -225,6 +234,28 @@ export default function AnalyticsPage() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 lg:col-span-2">
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2 mb-4"><CalendarCheck className="h-4 w-4 text-violet-400" />Task Time</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-slate-800 rounded-xl p-4 text-center">
+                <p className="text-lg font-bold text-white">{formatDurationHours(taskTimeData?.sumTaskHours ?? 0)}</p>
+                <p className="text-xs text-slate-400 mt-1">Sum of task hours</p>
+              </div>
+              <div className="bg-slate-800 rounded-xl p-4 text-center">
+                <p className="text-lg font-bold text-white">{formatDurationHours(taskTimeData?.averagePerMember ?? 0)}</p>
+                <p className="text-xs text-slate-400 mt-1">Average per member</p>
+              </div>
+              <div className="bg-slate-800 rounded-xl p-4 text-center">
+                <p className="text-lg font-bold text-white">{taskTimeData?.inProgress ?? 0}</p>
+                <p className="text-xs text-slate-400 mt-1">Tasks in progress</p>
+              </div>
+              <div className="bg-slate-800 rounded-xl p-4 text-center">
+                <p className="text-lg font-bold text-white">{taskTimeData?.completedWithDuration ?? 0}</p>
+                <p className="text-xs text-slate-400 mt-1">Completed with duration</p>
+              </div>
+            </div>
+          </div>
+
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold text-white flex items-center gap-2"><Zap className="h-4 w-4 text-violet-400" />Productivity Trend</h2>

@@ -12,6 +12,8 @@ import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
 import Badge from '@/components/Badge';
 import Modal from '@/components/Modal';
 import { useConfirm } from '@/components/ConfirmDialog';
+import { useNow } from '@/lib/useNow';
+import { formatTaskDuration } from '@/lib/taskTime';
 
 const Calendar = dynamic(() => import('@/components/Calendar'), { ssr: false });
 const AdvancedFilter = dynamic(() => import('@/components/AdvancedFilter'), { ssr: false });
@@ -21,6 +23,7 @@ export default function TasksPage() {
   const { user, loading } = useAuth();
   const qc = useQueryClient();
   const { confirm } = useConfirm();
+  const taskTimeNow = useNow(1000);
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr';
   // Task deletion is director-only (backend requireRole('director')).
   const isDirector = user?.accessLevel === 'director';
@@ -185,12 +188,21 @@ export default function TasksPage() {
       : <span className="text-xs text-slate-500">—</span> },
     { header: 'Task', key: 'task', render: (t: any) => <><p className="text-white font-medium">{t.title}</p>{t.description && <p className="text-xs text-slate-500 truncate max-w-[300px]">{t.description}</p>}</> },
     { header: 'Priority', key: 'priority', render: (t: any) => <Badge className={statusColor(t.priority)}>{t.priority}</Badge> },
-    { header: 'Status', key: 'status', render: (t: any) => (
-      <select value={t.status} onChange={(e) => updateStatus.mutate({ id: t.id, status: e.target.value })}
-        className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white">
-        <option value="pending">Pending</option><option value="in_progress">In Progress</option><option value="completed">Completed</option><option value="on_hold">On Hold</option><option value="cancelled">Cancelled</option>
-      </select>
-    ) },
+    { header: 'Status', key: 'status', render: (t: any) => {
+      const isAssigned = (t.assignees ?? []).some((a: any) => a.userId === user?.id);
+      return (
+        <select value={t.status} onChange={(e) => updateStatus.mutate({ id: t.id, status: e.target.value })}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white"
+          title={isAssigned ? 'Update your assigned task' : 'Only assigned people can start or complete task time'}>
+          <option value="pending">Pending</option>
+          <option value="in_progress" disabled={!isAssigned}>In Progress</option>
+          <option value="completed" disabled={!isAssigned}>Completed</option>
+          <option value="on_hold">On Hold</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      );
+    } },
+    { header: 'Task Time', key: 'taskTime', render: (t: any) => <span className="text-slate-300 text-xs tabular-nums whitespace-nowrap">{formatTaskDuration(t, taskTimeNow)}</span> },
     { header: 'Assignees', key: 'assignees', render: (t: any) => <span className="text-slate-300 text-xs">{t.assignees?.map((a: any) => `${a.firstName} ${a.lastName}`).join(', ') || '-'}</span> },
     { header: 'Due', key: 'due', render: (t: any) => <span className="text-slate-300 text-xs">{t.dueDate ? formatDate(t.dueDate) : '-'}</span> },
     { header: 'Progress', key: 'progress', render: (t: any) => (
@@ -202,7 +214,7 @@ export default function TasksPage() {
         <span className="text-xs text-slate-400">%</span>
       </div>
     ) },
-  ], [updateStatus, updateProgress]);
+  ], [updateStatus, updateProgress, taskTimeNow, user?.id]);
 
   const deleteTask = useMutation({
     mutationFn: async (id: string) => (await api.delete(`/tasks/${id}`)).data,

@@ -10,7 +10,8 @@ function mapTask(t: any, processes: any[] = []) {
     createdById: t.created_by_id, departmentId: t.department_id, teamName: t.team_name,
     progressPercent: t.progress_percent, dueDate: t.due_date,
     startedAt: t.started_at, completedAt: t.completed_at,
-    estimatedHours: t.estimated_hours, actualHours: t.actual_hours,
+    estimatedHours: t.estimated_hours == null ? null : Number(t.estimated_hours),
+    actualHours: t.actual_hours == null ? null : Number(t.actual_hours),
     createdAt: t.created_at, updatedAt: t.updated_at,
     processes,
   };
@@ -67,8 +68,8 @@ export class TasksService {
     }
     return await db.transaction(async () => {
       const id = uuid();
-      await db.prepare(`INSERT INTO tasks (id, title, description, priority, due_date, created_by_id, department_id, team_name, estimated_hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.title, input.description ?? null, input.priority ?? 'medium', input.dueDate ? new Date(input.dueDate).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '') : null, createdById, input.departmentId ?? null, input.teamName ?? null, input.estimatedHours ?? null);
+      await db.prepare(`INSERT INTO tasks (id, title, description, priority, status, started_at, due_date, created_by_id, department_id, team_name, estimated_hours) VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?)`)
+        .run(id, input.title, input.description ?? null, input.priority ?? 'medium', 'in_progress', input.dueDate ? new Date(input.dueDate).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '') : null, createdById, input.departmentId ?? null, input.teamName ?? null, input.estimatedHours ?? null);
       const taskPh = input.assigneeIds.map(() => '(?, ?)').join(', ');
       const tp: any[] = [];
       for (const uid of input.assigneeIds) { tp.push(id, uid); }
@@ -221,11 +222,19 @@ export class TasksService {
 
       const isEmployee = role === 'employee';
       const empAllowed = ['status', 'progressPercent', 'actualHours'];
+      const assignedUserIds = (await db.prepare('SELECT user_id FROM task_assignments WHERE task_id = ?').all(id) as any[])
+        .map((r: any) => r.user_id);
+      const isAssignee = !!userId && assignedUserIds.includes(userId);
       if (isEmployee) {
-        const isAssignee = await db.prepare('SELECT 1 FROM task_assignments WHERE task_id = ? AND user_id = ?').get(id, userId);
-        if (!isAssignee && existing.created_by_id !== userId) throw new AppError(403, 'You are not assigned to this task');
+        if (!isAssignee) throw new AppError(403, 'You are not assigned to this task');
         const blocked = Object.keys(input).filter((k) => !empAllowed.includes(k) && input[k] !== undefined);
         if (blocked.length > 0) throw new AppError(403, `Employees cannot update: ${blocked.join(', ')}`);
+      }
+
+      const taskTimeStatus = input.status === 'in_progress' || input.status === 'completed';
+      const taskTimeUpdate = taskTimeStatus || input.actualHours !== undefined;
+      if (taskTimeUpdate && !isAssignee) {
+        throw new AppError(403, 'Only an assigned person can start, complete, or record task time');
       }
 
       // Keep team linkage consistent with task creation rules.
@@ -255,8 +264,9 @@ export class TasksService {
       if (input.title) { sets.push('title = ?'); params.push(input.title); }
       if (input.description !== undefined) { sets.push('description = ?'); params.push(input.description); }
       if (input.priority) { sets.push('priority = ?'); params.push(input.priority); }
+      const current = existing.status;
+      let completingTask = false;
       if (input.status) {
-        const current = existing.status;
         const transitions: Record<string, string[]> = {
           pending: ['in_progress', 'completed', 'cancelled'],
           in_progress: ['pending', 'completed', 'cancelled', 'on_hold'],
@@ -269,14 +279,34 @@ export class TasksService {
         }
         sets.push('status = ?'); params.push(input.status);
         if (input.status === 'in_progress' && !existing.started_at) sets.push("started_at = NOW()");
-        if (input.status === 'completed' && current !== 'completed') { sets.push("completed_at = NOW()"); }
+        if (input.status === 'completed' && current !== 'completed') {
+          completingTask = true;
+          sets.push("completed_at = NOW()");
+          if (!existing.started_at) sets.push("started_at = COALESCE(started_at, created_at, NOW())");
+          sets.push(`actual_hours = GREATEST(0, ROUND(TIMESTAMPDIFF(SECOND, COALESCE(started_at, created_at, NOW()), NOW()) / 3600.0, 2))`);
+        }
         if (input.status !== 'completed') sets.push('completed_at = NULL');
-        if (input.status === 'pending') sets.push('started_at = NULL');
+        if (input.status === 'pending') {
+          sets.push('started_at = NULL');
+          sets.push('actual_hours = NULL');
+        }
       }
+
+      const assignmentStartsTask =
+        input.assigneeIds !== undefined &&
+        input.assigneeIds.length > 0 &&
+        current === 'pending' &&
+        !existing.started_at &&
+        !input.status;
+      if (assignmentStartsTask) {
+        sets.push("status = 'in_progress'");
+        sets.push("started_at = NOW()");
+      }
+
       if (input.progressPercent !== undefined) { sets.push('progress_percent = ?'); params.push(input.progressPercent); } else if (input.status === 'completed') { sets.push('progress_percent = 100'); }
       if (input.dueDate !== undefined) { sets.push('due_date = ?'); params.push(input.dueDate ? new Date(input.dueDate).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '') : null); }
       if (input.estimatedHours !== undefined) { sets.push('estimated_hours = ?'); params.push(input.estimatedHours); }
-      if (input.actualHours !== undefined) { sets.push('actual_hours = ?'); params.push(input.actualHours); }
+      if (input.actualHours !== undefined && !completingTask) { sets.push('actual_hours = ?'); params.push(input.actualHours); }
       if (input.teamName !== undefined) { sets.push('team_name = ?'); params.push(input.teamName ?? null); }
       params.push(id);
       await db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...params);

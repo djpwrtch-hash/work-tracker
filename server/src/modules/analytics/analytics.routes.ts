@@ -60,6 +60,14 @@ router.get('/productivity', apiCache({ ttl: 60_000 }), async (req: Request, res:
   } catch (err) { next(err); }
 });
 
+router.get('/task-time', async (req: Request, res: Response, next) => {
+  try {
+    const teamName = typeof req.query.teamName === 'string' && req.query.teamName.trim() ? req.query.teamName.trim() : undefined;
+    const data = await AnalyticsService.taskTime(teamName);
+    res.json(data);
+  } catch (err) { next(err); }
+});
+
 router.get('/department-performance', apiCache({ ttl: 60_000 }), async (_req: Request, res: Response, next) => {
   try {
     const data = await AnalyticsService.departmentPerformance();

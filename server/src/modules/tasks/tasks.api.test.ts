@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { app, createUser, loginAs, authHeader } from '../../test/helpers.js';
+import db from '../../db/index.js';
 
 describe('task deletion (admin can delete any task)', () => {
   it('lets a director delete ANY task (employee-created, team-tagged, untagged); blocks HR/employee', async () => {
@@ -88,5 +89,66 @@ describe('task deletion (admin can delete any task)', () => {
     expect(missing.status).toBe(404);
     const invalid = await request(app).delete('/api/v1/tasks/not-a-uuid').set(authHeader(token));
     expect(invalid.status).toBe(400);
+  });
+});
+
+describe('task time', () => {
+  it('auto-starts an assigned task and lets only an assigned person complete it with measured duration', async () => {
+    const assigner = await createUser({ role: 'director', password: 'Password123!' });
+    const assignedPerson = await createUser({ password: 'Password123!' });
+    const { token: assignerToken } = await loginAs(assigner.email, 'Password123!');
+    const { token: assignedToken } = await loginAs(assignedPerson.email, 'Password123!');
+    const teamName = `TaskTime ${Date.now()}`;
+    await request(app).post('/api/v1/teams').set(authHeader(assignerToken)).send({ teamName, memberIds: [assignedPerson.id] });
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(assignerToken)).send({
+      title: 'Track task time',
+      assigneeIds: [assignedPerson.id],
+      teamName,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.status).toBe('in_progress');
+    expect(created.body.startedAt).toBeTruthy();
+    expect(created.body.completedAt).toBeNull();
+    expect(created.body.actualHours).toBeNull();
+
+    // The assigner is not an assigned person and cannot complete task time.
+    const assignerAttempt = await request(app).patch(`/api/v1/tasks/${created.body.id}`).set(authHeader(assignerToken)).send({ status: 'completed' });
+    expect(assignerAttempt.status).toBe(403);
+    expect(assignerAttempt.body.error).toContain('Only an assigned person');
+
+    await db.prepare("UPDATE tasks SET started_at = NOW() - INTERVAL 90 MINUTE WHERE id = ?").run(created.body.id);
+
+    const completed = await request(app).patch(`/api/v1/tasks/${created.body.id}`).set(authHeader(assignedToken)).send({ status: 'completed' });
+    expect(completed.status).toBe(200);
+    expect(completed.body.status).toBe('completed');
+    expect(completed.body.completedAt).toBeTruthy();
+    expect(completed.body.actualHours).toBeGreaterThanOrEqual(1.5);
+    expect(completed.body.actualHours).toBeLessThan(1.6);
+
+    const reporting = await request(app).get('/api/v1/analytics/task-time').query({ teamName }).set(authHeader(assignerToken));
+    expect(reporting.status).toBe(200);
+    expect(reporting.body.sumTaskHours).toBeGreaterThanOrEqual(1.5);
+    expect(reporting.body.completedWithDuration).toBe(1);
+    expect(reporting.body.inProgress).toBe(0);
+  });
+
+  it('blocks a non-assigned team member from completing another task', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const assignedPerson = await createUser({ password: 'Password123!' });
+    const otherPerson = await createUser({ password: 'Password123!' });
+    const { token: directorToken } = await loginAs(director.email, 'Password123!');
+    const { token: otherToken } = await loginAs(otherPerson.email, 'Password123!');
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(directorToken)).send({
+      title: 'Assigned-only completion',
+      assigneeIds: [assignedPerson.id],
+    });
+    const denied = await request(app).patch(`/api/v1/tasks/${created.body.id}`).set(authHeader(otherToken)).send({ status: 'completed' });
+    expect(denied.status).toBe(403);
+
+    const verify = await request(app).get(`/api/v1/tasks/${created.body.id}`).set(authHeader(directorToken));
+    expect(verify.body.status).toBe('in_progress');
+    expect(verify.body.completedAt).toBeNull();
   });
 });

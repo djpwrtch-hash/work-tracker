@@ -1,5 +1,5 @@
 import db from '../../db/index.js';
-import { getISTDate, getISTNow } from '../../lib/time.js';
+import { getISTDate, getISTNow, parseUTC } from '../../lib/time.js';
 
 export class AnalyticsService {
   static async attendanceTrends(year: number, month: number) {
@@ -601,6 +601,71 @@ export class AnalyticsService {
       pendingApprovals: { tasks: pendingTasks, leaves: pendingLeaves, reports: pendingReports },
       teamWorkload,
       upcomingDeadlines,
+    };
+  }
+
+  static async taskTime(teamName?: string, at: Date = new Date()) {
+    const taskWhere = teamName ? 'WHERE team_name = ?' : '';
+    const taskParams = teamName ? [teamName] : [];
+    const tasks = await db.prepare(`
+      SELECT id, status, started_at, completed_at, actual_hours, created_at, team_name
+      FROM tasks
+      ${taskWhere}
+    `).all(...taskParams) as any[];
+
+    const memberWhere = teamName ? 'WHERE team_name = ?' : '';
+    const memberParams = teamName ? [teamName] : [];
+    const memberRows = await db.prepare(`
+      SELECT user_id, team_name
+      FROM team_members
+      ${memberWhere}
+    `).all(...memberParams) as any[];
+
+    const safeDate = (value: unknown): Date | null => {
+      if (!value || (typeof value !== 'string' && !(value instanceof Date))) return null;
+      const date = value instanceof Date ? value : parseUTC(value);
+      return Number.isNaN(date.getTime()) ? null : date;
+    };
+
+    const durationHours = (task: any): number => {
+      if (task.status === 'in_progress') {
+        const startedAt = safeDate(task.started_at) ?? safeDate(task.created_at);
+        if (!startedAt) return 0;
+        return Math.max(0, (at.getTime() - startedAt.getTime()) / 3_600_000);
+      }
+
+      if (task.status === 'completed') {
+        const recordedHours = task.actual_hours === null || task.actual_hours === undefined
+          ? null
+          : Number(task.actual_hours);
+        if (recordedHours !== null && Number.isFinite(recordedHours)) return Math.max(0, recordedHours);
+
+        const startedAt = safeDate(task.started_at) ?? safeDate(task.created_at);
+        const completedAt = safeDate(task.completed_at);
+        if (!startedAt || !completedAt) return 0;
+        return Math.max(0, (completedAt.getTime() - startedAt.getTime()) / 3_600_000);
+      }
+
+      return 0;
+    };
+
+    const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+    const inProgress = tasks.filter((task: any) => task.status === 'in_progress').length;
+    const completedWithDuration = tasks.filter((task: any) =>
+      task.status === 'completed' && (
+        (task.actual_hours !== null && task.actual_hours !== undefined) ||
+        (!!safeDate(task.started_at) && !!safeDate(task.completed_at))
+      )
+    ).length;
+    const sumTaskHours = tasks.reduce((sum: number, task: any) => sum + durationHours(task), 0);
+    const memberCount = new Set(memberRows.map((row: any) => row.user_id).filter(Boolean)).size;
+
+    return {
+      sumTaskHours: round2(sumTaskHours),
+      averagePerMember: memberCount > 0 ? round2(sumTaskHours / memberCount) : 0,
+      inProgress,
+      completedWithDuration,
+      memberCount,
     };
   }
 }

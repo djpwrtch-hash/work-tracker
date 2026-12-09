@@ -7,6 +7,8 @@ import { statusColor, displayRole, formatDateTime } from '@/lib/utils';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Users, Plus, Loader2, UserMinus, UserPlus, Trash2, Briefcase, Clock, CheckCircle2, Download, MessageSquare, Send, Pencil, Search, X } from 'lucide-react';
 import { useConfirm } from '@/components/ConfirmDialog';
+import { formatDurationHours, getTaskDurationHours } from '@/lib/taskTime';
+import { useNow } from '@/lib/useNow';
 import { toast } from 'sonner';
 import { dynamic } from '@/lib/dynamic';
 import type { ExportColumn } from '@/components/ExportDialog';
@@ -45,6 +47,7 @@ export default function TeamPage() {
   const { confirm } = useConfirm();
   const { user, loading } = useAuth();
   const qc = useQueryClient();
+  const taskTimeNow = useNow(1000);
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr' || user?.role === 'director' || user?.role === 'hr';
   // Directors/HR manage all teams. Team leaders can add members, edit processes,
   // and update existing team content, but cannot remove members, rename or delete.
@@ -153,7 +156,25 @@ export default function TeamPage() {
       return { tasks: acc, total };
     },
     enabled: !loading && !!user && !!showDashboard,
+    refetchInterval: 5000,
   });
+
+  const dashboardTeamTasks: any[] = Array.isArray(dashboardTasks?.tasks) ? dashboardTasks.tasks : [];
+  const dashboardTeamMembers: any[] = teamForDashboard?.members ?? [];
+  const dashboardSumTaskHours = dashboardTeamTasks.reduce(
+    (sum, task) => sum + getTaskDurationHours(task, taskTimeNow),
+    0,
+  );
+  const dashboardInProgress = dashboardTeamTasks.filter((task) => task.status === 'in_progress').length;
+  const dashboardCompletedWithDuration = dashboardTeamTasks.filter((task) =>
+    task.status === 'completed' && (
+      (task.actualHours !== null && task.actualHours !== undefined) ||
+      (task.startedAt && task.completedAt)
+    )
+  ).length;
+  const dashboardAveragePerMember = dashboardTeamMembers.length
+    ? dashboardSumTaskHours / dashboardTeamMembers.length
+    : 0;
 
   const createTeam = useMutation({
     mutationFn: async (d: typeof form) => {
@@ -656,6 +677,29 @@ export default function TeamPage() {
             <p className="text-2xl font-bold text-white">{dashboardTasks?.tasks?.length ? Math.round(dashboardTasks.tasks.reduce((acc: number, t: any) => acc + t.progressPercent, 0) / dashboardTasks.tasks.length) : 0}%</p>
           </div>
         </div>
+
+        <div className="space-y-3 mb-6">
+          <h3 className="text-sm font-medium text-slate-300">Task Time</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-400 mb-2">Sum of task hours</p>
+              <p className="text-lg font-bold text-white">{formatDurationHours(dashboardSumTaskHours)}</p>
+            </div>
+            <div className="bg-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-400 mb-2">Average per member</p>
+              <p className="text-lg font-bold text-white">{formatDurationHours(dashboardAveragePerMember)}</p>
+            </div>
+            <div className="bg-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-400 mb-2">Tasks in progress</p>
+              <p className="text-lg font-bold text-white">{dashboardInProgress}</p>
+            </div>
+            <div className="bg-slate-800 rounded-xl p-4">
+              <p className="text-xs text-slate-400 mb-2">Completed with duration</p>
+              <p className="text-lg font-bold text-white">{dashboardCompletedWithDuration}</p>
+            </div>
+          </div>
+        </div>
+
         <div className="space-y-4">
           <h3 className="text-sm font-medium text-slate-300">Member Performance</h3>
           <div className="space-y-2">
@@ -689,6 +733,7 @@ export default function TeamPage() {
                     <th className="px-3 py-2 font-medium">Task</th>
                     <th className="px-3 py-2 font-medium">Priority</th>
                     <th className="px-3 py-2 font-medium">Status</th>
+                    <th className="px-3 py-2 font-medium">Task Time</th>
                     <th className="px-3 py-2 font-medium">Assigned to</th>
                     <th className="px-3 py-2 font-medium">Assigned by</th>
                     <th className="px-3 py-2 font-medium">Due</th>
@@ -705,6 +750,7 @@ export default function TeamPage() {
                       </td>
                       <td className="px-3 py-2"><span className={`inline-flex px-2 py-0.5 rounded-md text-[11px] font-medium border ${statusColor(task.priority)}`}>{task.priority}</span></td>
                       <td className="px-3 py-2"><span className="capitalize">{String(task.status).replace('_', ' ')}</span></td>
+                      <td className="px-3 py-2 tabular-nums whitespace-nowrap">{formatDurationHours(getTaskDurationHours(task, taskTimeNow))}</td>
                       <td className="px-3 py-2">{task.assignees?.map((a: any) => `${a.firstName} ${a.lastName}`).join(', ') || '-'}</td>
                       <td className="px-3 py-2">{task.createdByName || '-'}</td>
                       <td className="px-3 py-2">{task.dueDate ? new Date(task.dueDate).toLocaleDateString() : '-'}</td>
