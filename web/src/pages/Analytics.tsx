@@ -61,6 +61,7 @@ export default function AnalyticsPage() {
   const [leaveYear, setLeaveYear] = useState(now.getFullYear());
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [leaderboardDept, setLeaderboardDept] = useState<string>('');
+  const [taskTimeTeam, setTaskTimeTeam] = useState<string>('');
 
   const { data: trends, isError: trendsErr } = useQuery({
     queryKey: ['attendanceTrends', monthYear],
@@ -86,9 +87,15 @@ export default function AnalyticsPage() {
     enabled: !loading && canViewAnalytics,
   });
 
+  const { data: teams } = useQuery({
+    queryKey: ['teamsList'],
+    queryFn: async () => (await api.get('/teams')).data,
+    enabled: !loading && canViewAnalytics,
+  });
+
   const { data: taskTimeData, isError: taskTimeErr } = useQuery({
-    queryKey: ['taskTimeAnalytics'],
-    queryFn: async () => (await api.get('/analytics/task-time')).data,
+    queryKey: ['taskTimeAnalytics', taskTimeTeam],
+    queryFn: async () => (await api.get('/analytics/task-time', { params: taskTimeTeam ? { teamName: taskTimeTeam } : {} })).data,
     enabled: !loading && canViewAnalytics,
     refetchInterval: 1000,
   });
@@ -235,7 +242,24 @@ export default function AnalyticsPage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 lg:col-span-2">
-            <h2 className="text-sm font-semibold text-white flex items-center gap-2 mb-4"><CalendarCheck className="h-4 w-4 text-violet-400" />Task Time</h2>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2"><CalendarCheck className="h-4 w-4 text-violet-400" />Task Time</h2>
+              <select
+                value={taskTimeTeam}
+                onChange={(e) => setTaskTimeTeam(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white"
+              >
+                <option value="">All Teams</option>
+                {(teams ?? []).map((t: any) => (
+                  <option key={t.teamName} value={t.teamName}>{t.teamName}</option>
+                ))}
+              </select>
+            </div>
+            {taskTimeTeam && (
+              <p className="text-xs text-slate-400 mb-4">
+                Showing task time stats for <span className="text-white font-semibold">{taskTimeTeam}</span>. Task time is tracked per task and excludes attendance working hours.
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-slate-800 rounded-xl p-4 text-center">
                 <p className="text-lg font-bold text-white">{formatDurationHours(taskTimeData?.sumTaskHours ?? 0)}</p>
