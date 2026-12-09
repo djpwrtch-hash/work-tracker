@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDurationHours, formatTaskDateTime, formatTaskDuration, getTaskDurationHours } from './taskTime';
+import { formatDurationHours, formatTaskDateTime, formatTaskDuration, getProjectDurationHours, getTaskDurationHours } from './taskTime';
 
 describe('getTaskDurationHours', () => {
   it('returns zero for tasks that are not running or completed', () => {
@@ -78,5 +78,44 @@ describe('formatTaskDateTime', () => {
   it('formats Date instances', () => {
     const out = formatTaskDateTime(new Date('2026-12-09T09:30:00Z'));
     expect(out).not.toBe('-');
+  });
+});
+
+describe('getProjectDurationHours', () => {
+  it('returns zero when no task timing is available', () => {
+    expect(getProjectDurationHours([])).toBe(0);
+    expect(getProjectDurationHours([{}])).toBe(0);
+    expect(getProjectDurationHours([{ createdAt: 'not-a-date' }])).toBe(0);
+  });
+
+  it('measures project time from first task assignment to project completion', () => {
+    const tasks = [
+      { createdAt: '2026-12-01T09:00:00Z', assignedAt: '2026-12-01T09:15:00Z', startedAt: '2026-12-01T09:16:00Z' },
+      { createdAt: '2026-12-02T09:00:00Z', assignedAt: '2026-12-02T09:30:00Z' },
+      { createdAt: '2026-12-03T09:00:00Z' },
+    ];
+    const projectCompletedAt = '2026-12-03T11:00:00Z';
+    // first assigned 2026-12-01 09:15 UTC to completed 2026-12-03 11:00 UTC = 49.75 hours
+    expect(getProjectDurationHours(tasks, projectCompletedAt)).toBeCloseTo(49.75, 5);
+  });
+
+  it('uses earliest assigned time when no explicit project completion exists (live in-progress)', () => {
+    const tasks = [
+      { createdAt: '2026-12-09T08:00:00Z', assignedAt: '2026-12-09T09:00:00Z' },
+      { createdAt: '2026-12-09T08:30:00Z', assignedAt: '2026-12-09T09:30:00Z' },
+    ];
+    const now = new Date('2026-12-09T11:00:00Z');
+    expect(getProjectDurationHours(tasks, null, now)).toBe(2);
+  });
+
+  it('never returns negative durations', () => {
+    const tasks = [{ createdAt: '2026-12-09T12:00:00Z', assignedAt: '2026-12-09T12:00:00Z' }];
+    const projectCompletedAt = '2026-12-09T11:00:00Z';
+    expect(getProjectDurationHours(tasks, projectCompletedAt)).toBe(0);
+  });
+
+  it('falls back from assignedAt to startedAt to createdAt', () => {
+    expect(getProjectDurationHours([{ startedAt: '2026-12-09T09:00:00Z' }], '2026-12-09T10:00:00Z')).toBe(1);
+    expect(getProjectDurationHours([{ createdAt: '2026-12-09T09:00:00Z' }], '2026-12-09T10:00:00Z')).toBe(1);
   });
 });

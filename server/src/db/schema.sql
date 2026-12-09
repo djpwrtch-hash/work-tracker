@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS team_processes (
   INDEX idx_team_processes_team (team_name, sort_order)
 );
 
+CREATE TABLE IF NOT EXISTS team_projects (
+  team_name VARCHAR(100) PRIMARY KEY,
+  status VARCHAR(20) NOT NULL DEFAULT 'active',
+  completed_at DATETIME NULL,
+  completed_by_id VARCHAR(36) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS refresh_tokens (
   id VARCHAR(36) PRIMARY KEY,
   user_id VARCHAR(36) NOT NULL,

@@ -33,6 +33,17 @@ async function getProcessesByTeamNames(teamNames: string[]): Promise<Map<string,
   return map;
 }
 
+async function getTeamProjectsByNames(teamNames: string[]): Promise<Map<string, any>> {
+  const map = new Map<string, any>();
+  if (teamNames.length === 0) return map;
+  const ph = teamNames.map(() => '?').join(',');
+  const rows = await db.prepare(
+    `SELECT team_name, status, completed_at FROM team_projects WHERE team_name IN (${ph})`
+  ).all(...teamNames) as any[];
+  for (const r of rows) map.set(r.team_name, r);
+  return map;
+}
+
 async function replaceTeamProcesses(teamName: string, processes: string[]): Promise<void> {
   // "Remove everything": deleting process rows cascades to task_process_selections.
   await db.prepare('DELETE FROM team_processes WHERE team_name = ?').run(teamName);
@@ -76,9 +87,11 @@ export class TeamsService {
     }
     const teamNames = Array.from(map.keys());
     const procMap = await getProcessesByTeamNames(teamNames);
+    const projectMap = await getTeamProjectsByNames(teamNames);
     return teamNames.map((teamName) => {
       const members = map.get(teamName) ?? [];
-      return { teamName, members, memberCount: members.length, processes: procMap.get(teamName) ?? [] };
+      const project = projectMap.get(teamName);
+      return { teamName, members, memberCount: members.length, processes: procMap.get(teamName) ?? [], status: project?.status ?? 'active', completedAt: project?.completed_at ?? null };
     });
   }
 
@@ -93,9 +106,11 @@ export class TeamsService {
     }
     const teamNames = Array.from(map.keys());
     const procMap = await getProcessesByTeamNames(teamNames);
+    const projectMap = await getTeamProjectsByNames(teamNames);
     return teamNames.map((teamName) => {
       const members = map.get(teamName) ?? [];
-      return { teamName, members, memberCount: members.length, processes: procMap.get(teamName) ?? [] };
+      const project = projectMap.get(teamName);
+      return { teamName, members, memberCount: members.length, processes: procMap.get(teamName) ?? [], status: project?.status ?? 'active', completedAt: project?.completed_at ?? null };
     });
   }
 
@@ -106,7 +121,8 @@ export class TeamsService {
     const processes = (await db.prepare(
       'SELECT id, label, sort_order FROM team_processes WHERE team_name = ? ORDER BY sort_order, created_at'
     ).all(teamName) as any[]).map((r: any) => ({ id: r.id, label: r.label, sortOrder: r.sort_order }));
-    return { teamName, members: rows.map((r: any) => ({ userId: r.user_id, firstName: r.first_name, lastName: r.last_name, email: r.email, role: r.role, employeeId: r.employee_id, memberRole: r.member_role })), memberCount: rows.length, processes };
+    const project = (await db.prepare('SELECT status, completed_at FROM team_projects WHERE team_name = ?').get(teamName) as any) ?? null;
+    return { teamName, members: rows.map((r: any) => ({ userId: r.user_id, firstName: r.first_name, lastName: r.last_name, email: r.email, role: r.role, employeeId: r.employee_id, memberRole: r.member_role })), memberCount: rows.length, processes, status: project?.status ?? 'active', completedAt: project?.completed_at ?? null };
   }
 
   static async create(input: { teamName: string; memberIds: string[]; leaderId?: string; processes?: string[] }) {
@@ -125,6 +141,7 @@ export class TeamsService {
         }
         await db.prepare(`INSERT INTO team_members (user_id, team_name, role) VALUES ${ph}`).run(...p);
       }
+      await db.prepare("INSERT INTO team_projects (team_name, status) VALUES (?, 'active')").run(input.teamName);
       await replaceTeamProcesses(input.teamName, processes);
     })();
     return await this.getByName(input.teamName);
@@ -167,6 +184,7 @@ export class TeamsService {
         await db.prepare('UPDATE team_members SET team_name = ? WHERE team_name = ?').run(newName, teamName);
         await db.prepare('UPDATE tasks SET team_name = ? WHERE team_name = ?').run(newName, teamName);
         await db.prepare('UPDATE team_processes SET team_name = ? WHERE team_name = ?').run(newName, teamName);
+        await db.prepare('UPDATE team_projects SET team_name = ? WHERE team_name = ?').run(newName, teamName);
       }
       if (wantsMemberUpdate) {
         await db.prepare('DELETE FROM team_members WHERE team_name = ?').run(effectiveName);
@@ -195,6 +213,7 @@ export class TeamsService {
       await db.prepare('UPDATE tasks SET team_name = NULL WHERE team_name = ?').run(teamName);
       await db.prepare('DELETE FROM team_processes WHERE team_name = ?').run(teamName);
       await db.prepare('DELETE FROM team_members WHERE team_name = ?').run(teamName);
+      await db.prepare('DELETE FROM team_projects WHERE team_name = ?').run(teamName);
     })();
     return { message: 'Team deleted' };
   }
@@ -222,10 +241,43 @@ export class TeamsService {
         // project tag from tasks instead of leaving an orphaned team name.
         await db.prepare('UPDATE tasks SET team_name = NULL WHERE team_name = ?').run(teamName);
         await db.prepare('DELETE FROM team_processes WHERE team_name = ?').run(teamName);
+        await db.prepare('DELETE FROM team_projects WHERE team_name = ?').run(teamName);
         return { message: 'Team deleted (no members remaining)' };
       }
       return await this.getByName(teamName);
     })();
+  }
+
+  static async completeProject(teamName: string, userId?: string) {
+    const exists = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(teamName) as any).c;
+    if (exists === 0) throw new AppError(404, 'Team not found');
+    const incomplete = (await db.prepare("SELECT count(*) as c FROM tasks WHERE team_name = ? AND status <> 'completed'").get(teamName) as any).c;
+    if (incomplete > 0) throw new AppError(409, `Cannot complete project: ${incomplete} task(s) are not completed`);
+    await db.prepare(`
+      INSERT INTO team_projects (team_name, status, completed_at, completed_by_id)
+      VALUES (?, 'completed', NOW(), ?)
+      ON DUPLICATE KEY UPDATE status = 'completed', completed_at = NOW(), completed_by_id = ?
+    `).run(teamName, userId ?? null, userId ?? null);
+    return await this.getByName(teamName);
+  }
+
+  static async setProjectStatus(teamName: string, status: 'active' | 'completed', userId?: string) {
+    const exists = (await db.prepare('SELECT count(*) as c FROM team_members WHERE team_name = ?').get(teamName) as any).c;
+    if (exists === 0) throw new AppError(404, 'Team not found');
+    if (status === 'completed') {
+      await db.prepare(`
+        INSERT INTO team_projects (team_name, status, completed_at, completed_by_id)
+        VALUES (?, 'completed', NOW(), ?)
+        ON DUPLICATE KEY UPDATE status = 'completed', completed_at = NOW(), completed_by_id = ?
+      `).run(teamName, userId ?? null, userId ?? null);
+    } else {
+      await db.prepare(`
+        INSERT INTO team_projects (team_name, status, completed_at, completed_by_id)
+        VALUES (?, 'active', NULL, NULL)
+        ON DUPLICATE KEY UPDATE status = 'active', completed_at = NULL, completed_by_id = NULL
+      `).run(teamName);
+    }
+    return await this.getByName(teamName);
   }
 
   static async getTeamsWithStats() {

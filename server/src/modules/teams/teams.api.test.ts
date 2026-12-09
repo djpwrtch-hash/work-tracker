@@ -316,3 +316,80 @@ describe('teams API', () => {
     expect(verify.body.members.find((m: any) => m.userId === leader.id)?.memberRole).toBe('leader');
   });
 });
+
+describe('project completion', () => {
+  it('lets the team leader complete a project when all tasks are completed; blocks incomplete projects and non-leaders', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const member = await createUser({ password: 'Password123!' });
+    const { token: directorToken } = await loginAs(director.email, 'Password123!');
+    const { token: leaderToken } = await loginAs(leader.email, 'Password123!');
+    const { token: memberToken } = await loginAs(member.email, 'Password123!');
+
+    const teamName = `Project ${Date.now()}`;
+    const teamPath = `/api/v1/teams/${encodeURIComponent(teamName)}`;
+    const created = await request(app).post('/api/v1/teams').set(authHeader(directorToken))
+      .send({ teamName, memberIds: [leader.id, member.id], leaderId: leader.id });
+    expect(created.status).toBe(201);
+    expect(created.body.status).toBe('active');
+    expect(created.body.completedAt).toBeNull();
+
+    const task = await request(app).post('/api/v1/tasks').set(authHeader(leaderToken))
+      .send({ title: 'Finish work', assigneeIds: [member.id], teamName });
+    expect(task.status).toBe(201);
+
+    // Non-leader members cannot complete the project.
+    const memberAttempt = await request(app).post(`${teamPath}/complete`).set(authHeader(memberToken)).send({});
+    expect(memberAttempt.status).toBe(403);
+
+    // Leader cannot complete while tasks are unfinished.
+    const incompleteAttempt = await request(app).post(`${teamPath}/complete`).set(authHeader(leaderToken)).send({});
+    expect(incompleteAttempt.status).toBe(409);
+
+    // Assigned member completes the only task.
+    const taskDone = await request(app).patch(`/api/v1/tasks/${task.body.id}`).set(authHeader(memberToken)).send({ status: 'completed' });
+    expect(taskDone.status).toBe(200);
+
+    // Leader clicks Complete Project.
+    const completed = await request(app).post(`${teamPath}/complete`).set(authHeader(leaderToken)).send({});
+    expect(completed.status).toBe(200);
+    expect(completed.body.status).toBe('completed');
+    expect(completed.body.completedAt).toBeTruthy();
+  });
+
+  it('lets HR and Director update and change project status', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const leader = await createUser({ password: 'Password123!' });
+    const { token: directorToken } = await loginAs(director.email, 'Password123!');
+    const { token: hrToken } = await loginAs(hr.email, 'Password123!');
+    const { token: leaderToken } = await loginAs(leader.email, 'Password123!');
+
+    const teamName = `Status ${Date.now()}`;
+    const teamPath = `/api/v1/teams/${encodeURIComponent(teamName)}/status`;
+    await request(app).post('/api/v1/teams').set(authHeader(directorToken))
+      .send({ teamName, memberIds: [leader.id], leaderId: leader.id });
+
+    // Leader cannot set status; HR can mark completed; Director can reopen; HR can complete again.
+    const leaderAttempt = await request(app).patch(teamPath).set(authHeader(leaderToken)).send({ status: 'completed' });
+    expect(leaderAttempt.status).toBe(403);
+
+    const hrComplete = await request(app).patch(teamPath).set(authHeader(hrToken)).send({ status: 'completed' });
+    expect(hrComplete.status).toBe(200);
+    expect(hrComplete.body.status).toBe('completed');
+    expect(hrComplete.body.completedAt).toBeTruthy();
+
+    const directorReopen = await request(app).patch(teamPath).set(authHeader(directorToken)).send({ status: 'active' });
+    expect(directorReopen.status).toBe(200);
+    expect(directorReopen.body.status).toBe('active');
+    expect(directorReopen.body.completedAt).toBeNull();
+
+    const hrRecomplete = await request(app).patch(teamPath).set(authHeader(hrToken)).send({ status: 'completed' });
+    expect(hrRecomplete.status).toBe(200);
+    expect(hrRecomplete.body.status).toBe('completed');
+
+    // Invalid status rejected.
+    const invalid = await request(app).patch(teamPath).set(authHeader(hrToken)).send({ status: 'finished' });
+    expect(invalid.status).toBe(400);
+  });
+});

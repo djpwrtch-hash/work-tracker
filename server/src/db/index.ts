@@ -807,6 +807,22 @@ const migrations: Array<{ version: number; name: string; up: () => Promise<void>
       await db.exec('ALTER TABLE activity_logs MODIFY COLUMN entity_id VARCHAR(255) NULL');
     },
   },
+  {
+    version: 41,
+    name: 'team-project-completion',
+    up: async () => {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS team_projects (
+          team_name VARCHAR(100) PRIMARY KEY,
+          status VARCHAR(20) NOT NULL DEFAULT 'active',
+          completed_at DATETIME NULL,
+          completed_by_id VARCHAR(36) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        )
+      `);
+    },
+  },
 ];
 
 await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (

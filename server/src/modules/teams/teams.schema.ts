@@ -29,5 +29,10 @@ export const removeMembersSchema = z.object({
   userIds: z.array(z.string().trim().min(1)).min(1, 'At least one user ID is required'),
 });
 
+export const projectStatusSchema = z.object({
+  status: z.enum(['active', 'completed']),
+});
+
 export type CreateTeamInput = z.infer<typeof createTeamSchema>;
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>;
+export type ProjectStatusInput = z.infer<typeof projectStatusSchema>;

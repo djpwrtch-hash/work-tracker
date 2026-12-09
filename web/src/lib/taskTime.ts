@@ -57,3 +57,27 @@ export function formatTaskDateTime(value: string | Date | null | undefined): str
     minute: '2-digit',
   });
 }
+
+export type ProjectTimeFields = {
+  assignedAt?: string | Date | null;
+  startedAt?: string | Date | null;
+  createdAt?: string | Date | null;
+};
+
+// Project (team) task time: wall-clock elapsed from when the first task was
+// assigned to when the project was completed. Falls back to `now` while the
+// project is still in progress. Returns 0 when no task timing is available.
+export function getProjectDurationHours(
+  tasks: ProjectTimeFields[],
+  projectCompletedAt: string | Date | null = null,
+  now: Date = new Date(),
+): number {
+  const taskStarts = tasks
+    .map((task) => parseServerTime(task.assignedAt ?? task.startedAt ?? task.createdAt ?? null))
+    .filter((date): date is Date => !!date);
+  if (taskStarts.length === 0) return 0;
+
+  const firstStartedAt = taskStarts.reduce((min, date) => (date.getTime() < min.getTime() ? date : min), taskStarts[0]!);
+  const projectEnd = parseServerTime(projectCompletedAt ?? null) ?? now;
+  return Math.max(0, (projectEnd.getTime() - firstStartedAt.getTime()) / 3_600_000);
+}

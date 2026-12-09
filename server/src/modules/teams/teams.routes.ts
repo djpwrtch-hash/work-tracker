@@ -4,7 +4,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/rbac.js';
 import { apiCache } from '../../middleware/api-cache.js';
 import { cache } from '../../lib/cache.js';
-import { createTeamSchema, updateTeamSchema, addMembersSchema, removeMembersSchema, teamNameParamSchema } from './teams.schema.js';
+import { createTeamSchema, updateTeamSchema, addMembersSchema, removeMembersSchema, teamNameParamSchema, projectStatusSchema } from './teams.schema.js';
 import { TeamsService } from './teams.service.js';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service.js';
 
@@ -87,6 +87,29 @@ router.put('/:teamName', requireTeamEditor, validate(updateTeamSchema), async (r
     const renamed = req.body?.teamName && req.body.teamName !== req.params.teamName;
     const msg = renamed ? `Renamed team ${req.params.teamName} to ${req.body.teamName}` : `Updated team ${req.params.teamName}`;
     try { await ActivityLogsService.createDiff(req.user!.sub, 'update_team', 'team', req.params.teamName!, msg); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
+    res.json(team);
+  } catch (err) { next(err); }
+});
+
+// Team leader (or HR/director) marks the whole project complete.
+router.post('/:teamName/complete', requireTeamEditor, async (req: Request, res: Response, next) => {
+  try {
+    const teamName = req.params.teamName!;
+    const team = await TeamsService.completeProject(teamName, req.user?.sub);
+    cache.delContaining('/api/v1/teams');
+    try { await ActivityLogsService.createDiff(req.user!.sub, 'update_team', 'team', teamName, `Completed project ${teamName}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
+    res.json(team);
+  } catch (err) { next(err); }
+});
+
+// HR or director can update / change the project status (e.g. reopen a completed project).
+router.patch('/:teamName/status', requireRole('director', 'hr'), validate(projectStatusSchema), async (req: Request, res: Response, next) => {
+  try {
+    const teamName = req.params.teamName!;
+    const status = req.body.status as 'active' | 'completed';
+    const team = await TeamsService.setProjectStatus(teamName, status, req.user?.sub);
+    cache.delContaining('/api/v1/teams');
+    try { await ActivityLogsService.createDiff(req.user!.sub, 'update_team', 'team', teamName, `Project status set to ${status}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
     res.json(team);
   } catch (err) { next(err); }
 });

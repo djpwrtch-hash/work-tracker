@@ -7,7 +7,7 @@ import { statusColor, displayRole, formatDateTime } from '@/lib/utils';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Users, Plus, Loader2, UserMinus, UserPlus, Trash2, Briefcase, Clock, CheckCircle2, Download, MessageSquare, Send, Pencil, Search, X } from 'lucide-react';
 import { useConfirm } from '@/components/ConfirmDialog';
-import { formatDurationHours, formatTaskDateTime, getTaskDurationHours } from '@/lib/taskTime';
+import { formatDurationHours, formatTaskDateTime, getProjectDurationHours, getTaskDurationHours } from '@/lib/taskTime';
 import { useNow } from '@/lib/useNow';
 import { toast } from 'sonner';
 import { dynamic } from '@/lib/dynamic';
@@ -161,10 +161,10 @@ export default function TeamPage() {
 
   const dashboardTeamTasks: any[] = Array.isArray(dashboardTasks?.tasks) ? dashboardTasks.tasks : [];
   const dashboardTeamMembers: any[] = teamForDashboard?.members ?? [];
-  const dashboardSumTaskHours = dashboardTeamTasks.reduce(
-    (sum, task) => sum + getTaskDurationHours(task, taskTimeNow),
-    0,
-  );
+  const dashboardProjectStatus: 'active' | 'completed' = teamForDashboard?.status === 'completed' ? 'completed' : 'active';
+  const dashboardProjectCompletedAt = teamForDashboard?.completedAt ?? null;
+  // Project task time: from when the first task was assigned to when the project was completed.
+  const dashboardSumTaskHours = getProjectDurationHours(dashboardTeamTasks, dashboardProjectCompletedAt, taskTimeNow);
   const dashboardInProgress = dashboardTeamTasks.filter((task) => task.status === 'in_progress').length;
   const dashboardCompletedWithDuration = dashboardTeamTasks.filter((task) =>
     task.status === 'completed' && (
@@ -175,6 +175,23 @@ export default function TeamPage() {
   const dashboardAveragePerMember = dashboardTeamMembers.length
     ? dashboardSumTaskHours / dashboardTeamMembers.length
     : 0;
+  const dashboardTeamLeader = dashboardTeamMembers.some((m: any) => m.userId === user?.id && m.memberRole === 'leader');
+  const dashboardAllTasksCompleted = dashboardTeamTasks.every((task: any) => task.status === 'completed');
+
+  // Team leader (+ HR/director) marks the whole project complete.
+  const completeProject = useMutation({
+    mutationFn: async (teamName: string) => (await api.post(`/teams/${encodeURIComponent(teamName)}/complete`, {})).data,
+    onSuccess: () => { toast.success('Project completed'); qc.invalidateQueries({ queryKey: ['teams'] }); },
+    onError: (e) => toast.error(getApiError(e, 'Failed to complete project')),
+  });
+
+  // HR and director can update / change the project status.
+  const setProjectStatus = useMutation({
+    mutationFn: async ({ teamName, status }: { teamName: string; status: 'active' | 'completed' }) =>
+      (await api.patch(`/teams/${encodeURIComponent(teamName)}/status`, { status })).data,
+    onSuccess: () => { toast.success('Project status updated'); qc.invalidateQueries({ queryKey: ['teams'] }); },
+    onError: (e) => toast.error(getApiError(e, 'Failed to update project status')),
+  });
 
   const createTeam = useMutation({
     mutationFn: async (d: typeof form) => {
@@ -663,6 +680,43 @@ export default function TeamPage() {
       </Modal>
 
       <Modal open={!!showDashboard} onClose={() => setShowDashboard(null)} maxWidth="max-w-5xl" title={showDashboard ? `${showDashboard} Dashboard` : ''}>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4 bg-slate-800 rounded-xl p-4">
+          <div>
+            <p className="text-xs text-slate-400 mb-1">Project status</p>
+            <p className="text-sm font-semibold text-white capitalize">{dashboardProjectStatus}</p>
+            {dashboardProjectCompletedAt && dashboardProjectStatus === 'completed' && (
+              <p className="text-[11px] text-slate-500 mt-1">Completed at {formatTaskDateTime(dashboardProjectCompletedAt)}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {dashboardProjectStatus !== 'completed' && (dashboardTeamLeader || isAdmin) && (
+              <button
+                onClick={() => showDashboard && completeProject.mutate(showDashboard)}
+                disabled={!dashboardAllTasksCompleted || completeProject.isPending}
+                title={dashboardAllTasksCompleted ? 'Mark the whole project complete' : 'All team tasks must be completed first'}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {completeProject.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                Complete Project
+              </button>
+            )}
+            {isAdmin && (
+              <label className="flex items-center gap-2 text-xs text-slate-400">
+                Change status
+                <select
+                  value={dashboardProjectStatus}
+                  disabled={setProjectStatus.isPending}
+                  onChange={(e) => showDashboard && setProjectStatus.mutate({ teamName: showDashboard, status: e.target.value as 'active' | 'completed' })}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white disabled:opacity-50"
+                >
+                  <option value="active">Active</option>
+                  <option value="completed">Completed</option>
+                </select>
+              </label>
+            )}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
           <div className="bg-slate-800 rounded-xl p-4">
             <div className="flex items-center gap-2 mb-2"><Briefcase className="h-4 w-4 text-violet-400" /><span className="text-sm text-slate-400">Total Tasks</span></div>
@@ -682,7 +736,7 @@ export default function TeamPage() {
           <h3 className="text-sm font-medium text-slate-300">Task Time</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-slate-800 rounded-xl p-4">
-              <p className="text-xs text-slate-400 mb-2">Sum of task hours</p>
+              <p className="text-xs text-slate-400 mb-2">Project task hours</p>
               <p className="text-lg font-bold text-white">{formatDurationHours(dashboardSumTaskHours)}</p>
             </div>
             <div className="bg-slate-800 rounded-xl p-4">
