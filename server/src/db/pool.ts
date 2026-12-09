@@ -56,14 +56,20 @@ const dbConfig = resolveDbConfig();
 export const mysqlPool: Pool = mysql.createPool(dbConfig);
 mysqlPool.on('connection', (connection) => {
   const sqlMode = "SET sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'";
+  // The app reads/writes DATETIME in UTC (mysql2 timezone '+00:00', parseUTC, NOW()-based
+  // scheduling). Normalize session timezone so NOW()/CURRENT_TIMESTAMP/INTERVAL arithmetic
+  // are UTC regardless of the MySQL server's system timezone.
+  const setTimeZone = "SET time_zone = '+00:00'";
   const conn = connection as unknown as {
     promise?: () => { query: (sql: string) => Promise<unknown> };
     query: (sql: string, callback: () => void) => void;
   };
   if (typeof conn.promise === 'function') {
     conn.promise().query(sqlMode).catch(() => {});
+    conn.promise().query(setTimeZone).catch(() => {});
   } else {
     conn.query(sqlMode, () => {});
+    conn.query(setTimeZone, () => {});
   }
 });
 console.log(`[DB] MySQL: ${dbConfig.host}:${dbConfig.port}/${dbConfig.database}`);
