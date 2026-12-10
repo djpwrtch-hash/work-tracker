@@ -117,6 +117,39 @@ describe('leave date handling (regression)', () => {
     expect(balance.status).toBe(200);
     // 2 remaining working days, not 3.
     expect(Number(balance.body.totalUsed)).toBe(2);
+    // The per-type breakdown must agree with the total.
+    expect(Number(balance.body.balances.casual.used)).toBe(2);
+  });
+
+  it('counts half days as 0.5 in the per-type breakdown and the total', async () => {
+    const user = await createUser();
+    const { token } = await loginAs(user.email, 'Password123!');
+    // Half-day leave (Mon 2025-04-07) and a full-day leave (Tue 2025-04-08).
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration, leave_year) VALUES (?, ?, 'sick', 'approved', '2025-04-07', '2025-04-07', 'half_day', 2025)"
+    ).run(randomUUID(), user.id);
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration, leave_year) VALUES (?, ?, 'sick', 'approved', '2025-04-08', '2025-04-08', 'full_day', 2025)"
+    ).run(randomUUID(), user.id);
+
+    const balance = await request(app).get('/api/v1/leaves/balance?year=2025').set(authHeader(token));
+    expect(balance.status).toBe(200);
+    expect(Number(balance.body.balances.sick.used)).toBe(1.5);
+    expect(Number(balance.body.totalUsed)).toBe(1.5);
+  });
+
+  it('charges leave to its leave year, not the calendar year it overlaps', async () => {
+    const user = await createUser();
+    const { token } = await loginAs(user.email, 'Password123!');
+    // Leave year 2025 spanning into 2026: only 2025's balance may be charged.
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration, leave_year) VALUES (?, ?, 'casual', 'approved', '2025-12-29', '2026-01-02', 'full_day', 2025)"
+    ).run(randomUUID(), user.id);
+
+    const balance = await request(app).get('/api/v1/leaves/balance?year=2026').set(authHeader(token));
+    expect(balance.status).toBe(200);
+    expect(Number(balance.body.totalUsed)).toBe(0);
+    expect(Number(balance.body.balances.casual.used)).toBe(0);
   });
 
   it('keeps previously cancelled dates when cancelling more dates', async () => {

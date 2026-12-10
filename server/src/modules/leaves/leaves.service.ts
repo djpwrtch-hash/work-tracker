@@ -103,20 +103,6 @@ async function getExcludedDates(userId: string, start: string, end: string, holi
   return excluded;
 }
 
-async function countWorkingDays(userId: string, start: string, end: string, holidayCache?: Map<string, any[]>): Promise<number> {
-  const excluded = await getExcludedDates(userId, start, end, holidayCache);
-  const cur = new Date(`${start}T00:00:00Z`);
-  const endD = new Date(`${end}T00:00:00Z`);
-  let count = 0;
-  while (cur <= endD) {
-    const iso = cur.toISOString().split('T')[0]!;
-    if (isSundayIST(iso)) { cur.setUTCDate(cur.getUTCDate() + 1); continue; }
-    if (!excluded.has(iso)) count++;
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return count;
-}
-
 async function workingDates(userId: string, start: string, end: string): Promise<string[]> {
   const excluded = await getExcludedDates(userId, start, end);
   const dates: string[] = [];
@@ -136,23 +122,41 @@ function yearOf(date: string | Date): number {
   return Number.isNaN(year) ? getISTYear() : year;
 }
 
-async function daysWithinYear(userId: string, start: string, end: string, year: number, holidayCache?: Map<string, any[]>): Promise<number> {
+/**
+ * Days an approved leave row draws from `year`'s allowance: working days in the
+ * row's range (clamped to the year, Sundays and holidays excluded) minus dates
+ * that were cancelled; a half-day leave is a single date worth 0.5.
+ * Shared by the usage total and the per-type balance breakdown so they agree.
+ */
+async function effectiveLeaveDays(userId: string, row: any, year: number, holidayCache: Map<string, any[]>): Promise<number> {
+  const start = dateOnly(row.start_date);
+  const end = dateOnly(row.end_date);
+  const leaveYear = row.leave_year ?? yearOf(start);
+  if (leaveYear !== year) return 0;
+
+  const cancelled = new Set(parseJsonArray(row.cancelled_dates));
+  if (row.duration === 'half_day') {
+    // A half-day leave is a single date by design; if it's cancelled it counts as 0.
+    return cancelled.has(start) ? 0 : 0.5;
+  }
+
   const yearStart = `${year}-01-01`;
   const yearEnd = `${year}-12-31`;
   const clampStart = start < yearStart ? yearStart : start;
   const clampEnd = end > yearEnd ? yearEnd : end;
   if (clampStart > clampEnd) return 0;
+
   const excluded = await getExcludedDates(userId, clampStart, clampEnd, holidayCache);
   const cur = new Date(`${clampStart}T00:00:00Z`);
   const endD = new Date(`${clampEnd}T00:00:00Z`);
-  let count = 0;
+  let days = 0;
   while (cur <= endD) {
     const iso = cur.toISOString().split('T')[0]!;
-    if (isSundayIST(iso)) { cur.setUTCDate(cur.getUTCDate() + 1); continue; }
-    if (!excluded.has(iso)) count++;
     cur.setUTCDate(cur.getUTCDate() + 1);
+    if (isSundayIST(iso) || excluded.has(iso) || cancelled.has(iso)) continue;
+    days++;
   }
-  return count;
+  return days;
 }
 
 interface LeaveUsage {
@@ -188,14 +192,7 @@ async function computeUsage(userId: string, year: number): Promise<LeaveUsage> {
   const byYear = new Map<number, number>();
   for (const r of requests) {
     const ry = r.leave_year ?? yearOf(r.start_date);
-    const cancelCount = parseJsonArray(r.cancelled_dates).length;
-    if (r.duration === 'half_day') {
-      // A half-day leave is a single day; if it's cancelled, it counts as 0
-      byYear.set(ry, (byYear.get(ry) ?? 0) + (cancelCount > 0 ? 0 : 0.5));
-      continue;
-    }
-    const base = await daysWithinYear(userId, r.start_date, r.end_date, ry, holidayCache);
-    byYear.set(ry, (byYear.get(ry) ?? 0) + Math.max(0, base - cancelCount));
+    byYear.set(ry, (byYear.get(ry) ?? 0) + await effectiveLeaveDays(userId, r, ry, holidayCache));
   }
 
   // Each year uses pro-rated entitlement (based on joining date). Days beyond it are extra leave.
@@ -347,7 +344,7 @@ export class LeavesService {
 
     const usage = await computeUsage(userId, currentYear);
 
-    const rows = await db.prepare(`SELECT type, start_date, end_date FROM leaves WHERE user_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ? ORDER BY created_at ASC`).all(userId, end, start) as any[];
+    const rows = await db.prepare(`SELECT type, start_date, end_date, duration, leave_year, cancelled_dates FROM leaves WHERE user_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ? ORDER BY created_at ASC`).all(userId, end, start) as any[];
 
     const entitlement = await entitlementForYear(userId, currentYear);
     const carryRow = await db.prepare('SELECT proposal_carryforward FROM leave_carryforwards WHERE user_id = ? AND year = ?').get(userId, currentYear) as any;
@@ -360,9 +357,7 @@ export class LeavesService {
     holidayCache.set(`${start}:${end}`, allHolidays);
 
     for (const r of rows) {
-      const clampStart = r.start_date > start ? r.start_date : start;
-      const clampEnd = r.end_date < end ? r.end_date : end;
-      const days = await countWorkingDays(userId, clampStart, clampEnd, holidayCache);
+      const days = await effectiveLeaveDays(userId, r, currentYear, holidayCache);
       if (days <= 0) continue;
 
       let spill = days;
