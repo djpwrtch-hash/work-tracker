@@ -5,6 +5,7 @@ import { cache } from '../../lib/cache.js';
 import { AppError } from '../../lib/app-error.js';
 import { sendLeaveNotification, isEmailConfigured } from '../../lib/email.js';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service.js';
+import { parseJsonArray } from '../../lib/json.js';
 
 const LEAVE_BALANCES: Record<'casual' | 'sick' | 'proposal', number> = { casual: 8, sick: 8, proposal: 16 };
 const ANNUAL_LEAVE_ALLOWANCE = LEAVE_BALANCES.casual + LEAVE_BALANCES.sick + LEAVE_BALANCES.proposal; // 32 days per year
@@ -41,8 +42,7 @@ function invalidateAnalyticsCache() {
 const PROTECTED_STATUSES = "('present','work_end','on_break','half_day','holiday','remote')";
 
 function mapLeave(l: any) {
-  let cancelledDates: string[] = [];
-  try { cancelledDates = l.cancelled_dates ? JSON.parse(l.cancelled_dates) : []; } catch { cancelledDates = []; }
+  const cancelledDates = parseJsonArray(l.cancelled_dates);
   return {
     id: l.id, userId: l.user_id, type: l.type, startDate: l.start_date, endDate: l.end_date,
     reason: l.reason, status: l.status, reviewComment: l.review_comment,
@@ -188,9 +188,7 @@ async function computeUsage(userId: string, year: number): Promise<LeaveUsage> {
   const byYear = new Map<number, number>();
   for (const r of requests) {
     const ry = r.leave_year ?? yearOf(r.start_date);
-    let cancelled: string[] = [];
-    try { cancelled = r.cancelled_dates ? JSON.parse(r.cancelled_dates) : []; } catch { cancelled = []; }
-    const cancelCount = Array.isArray(cancelled) ? cancelled.length : 0;
+    const cancelCount = parseJsonArray(r.cancelled_dates).length;
     if (r.duration === 'half_day') {
       // A half-day leave is a single day; if it's cancelled, it counts as 0
       byYear.set(ry, (byYear.get(ry) ?? 0) + (cancelCount > 0 ? 0 : 0.5));
@@ -496,9 +494,7 @@ export class LeavesService {
     const inRange = requestedDates.filter((d) => rangeDates.includes(d));
     if (requestedDates.length > 0 && inRange.length === 0) throw new AppError(400, 'No matching dates in the leave range');
 
-    const previous: string[] = (() => {
-      try { return leave.cancelled_dates ? JSON.parse(leave.cancelled_dates) : []; } catch { return []; }
-    })();
+    const previous: string[] = parseJsonArray(leave.cancelled_dates);
     const merged = Array.from(new Set([...previous, ...inRange])).sort();
     const remaining = rangeDates.filter((d) => !merged.includes(d));
     const willFullyCancel = remaining.length === 0;

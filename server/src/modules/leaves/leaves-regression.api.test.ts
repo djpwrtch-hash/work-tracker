@@ -5,7 +5,9 @@
 // The helpers now normalise Date | string input, so both paths are covered here.
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { randomUUID } from 'crypto';
 import { app, createUser, loginAs, authHeader, futureDate } from '../../test/helpers.js';
+import db from '../../db/index.js';
 
 async function applyLeave(token: string, startOffset: number, endOffset: number) {
   const res = await request(app)
@@ -101,5 +103,38 @@ describe('leave date handling (regression)', () => {
 
     const res = await request(app).post(`/api/v1/leaves/${id}/cancel`).set(authHeader(otherToken));
     expect(res.status).toBe(403);
+  });
+
+  it('excludes cancelled dates from the leave balance', async () => {
+    const user = await createUser();
+    const { token } = await loginAs(user.email, 'Password123!');
+    // Approved 3-day leave (Tue 2025-04-01 .. Thu 2025-04-03) with one date cancelled.
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration, cancelled_dates, leave_year) VALUES (?, ?, 'casual', 'approved', '2025-04-01', '2025-04-03', 'full_day', ?, 2025)"
+    ).run(randomUUID(), user.id, JSON.stringify(['2025-04-02']));
+
+    const balance = await request(app).get('/api/v1/leaves/balance?year=2025').set(authHeader(token));
+    expect(balance.status).toBe(200);
+    // 2 remaining working days, not 3.
+    expect(Number(balance.body.totalUsed)).toBe(2);
+  });
+
+  it('keeps previously cancelled dates when cancelling more dates', async () => {
+    const director = await createUser({ role: 'director' });
+    const employee = await createUser();
+    const directorToken = (await loginAs(director.email, 'Password123!')).token;
+    const employeeToken = (await loginAs(employee.email, 'Password123!')).token;
+
+    const id = await applyLeave(employeeToken, 90, 92);
+    await request(app).post(`/api/v1/leaves/${id}/review`).set(authHeader(directorToken)).send({ status: 'approved' }).expect(200);
+
+    const first = futureDate(90);
+    const second = futureDate(91);
+    const c1 = await request(app).post(`/api/v1/leaves/${id}/cancel`).set(authHeader(directorToken)).send({ cancelledDates: [first] });
+    expect(c1.status).toBe(200);
+    const c2 = await request(app).post(`/api/v1/leaves/${id}/cancel`).set(authHeader(directorToken)).send({ cancelledDates: [second] });
+    expect(c2.status).toBe(200);
+    // The second cancel must merge with the first, not drop it.
+    expect(c2.body.cancelledDates).toEqual([first, second].sort());
   });
 });

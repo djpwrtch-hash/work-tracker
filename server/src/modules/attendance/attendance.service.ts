@@ -3,6 +3,7 @@ import { getISTDate, getISTNow, isSundayIST, parseUTC } from '../../lib/time.js'
 import { getIO } from '../../lib/socket.js';
 import { cache } from '../../lib/cache.js';
 import { AppError } from '../../lib/app-error.js';
+import { parseJsonArray } from '../../lib/json.js';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service.js';
 
 const HALF_DAY_THRESHOLD = 4;
@@ -112,26 +113,20 @@ function normalizeAttendanceSummary(summary: Record<string, number>): Record<str
  * a full-day leave removes 8h per working date, a half-day leave 4h. Sundays,
  * applicable holidays and cancelled dates are already excluded from the
  * standard allowance, so they are skipped here (no double deduction).
+ * Overlapping leave rows are de-duplicated per date (the largest deduction wins).
  */
 async function approvedLeaveHours(userId: string, start: string, end: string, excludedDates: Set<string>): Promise<number> {
   const rows = await db.prepare(
     "SELECT start_date, end_date, duration, cancelled_dates FROM leaves WHERE user_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ?"
   ).all(userId, end, start) as any[];
 
-  let hours = 0;
+  const hoursByDate = new Map<string, number>();
+  const add = (date: string, hours: number) => {
+    hoursByDate.set(date, Math.max(hoursByDate.get(date) ?? 0, hours));
+  };
+
   for (const row of rows) {
-    // mysql2 returns JSON columns already parsed, but older rows/other drivers
-    // may hand back the raw string - accept both.
-    let cancelled: string[] = [];
-    const rawCancelled = row.cancelled_dates;
-    if (Array.isArray(rawCancelled)) cancelled = rawCancelled.map(String);
-    else if (typeof rawCancelled === 'string' && rawCancelled) {
-      try {
-        const parsed = JSON.parse(rawCancelled);
-        if (Array.isArray(parsed)) cancelled = parsed.map(String);
-      } catch { cancelled = []; }
-    }
-    const cancelledDates = new Set(cancelled);
+    const cancelledDates = new Set(parseJsonArray(row.cancelled_dates));
 
     const from = String(row.start_date).slice(0, 10) > start ? String(row.start_date).slice(0, 10) : start;
     const to = String(row.end_date).slice(0, 10) < end ? String(row.end_date).slice(0, 10) : end;
@@ -139,7 +134,7 @@ async function approvedLeaveHours(userId: string, start: string, end: string, ex
 
     if (row.duration === 'half_day') {
       // Half-day leave is a single date by design: deduct 4h once.
-      if (!cancelledDates.has(from) && !isSundayIST(from) && !excludedDates.has(from)) hours += 4;
+      if (!cancelledDates.has(from) && !isSundayIST(from) && !excludedDates.has(from)) add(from, 4);
       continue;
     }
 
@@ -149,10 +144,13 @@ async function approvedLeaveHours(userId: string, start: string, end: string, ex
       const iso = cur.toISOString().split('T')[0]!;
       cur.setUTCDate(cur.getUTCDate() + 1);
       if (cancelledDates.has(iso) || isSundayIST(iso) || excludedDates.has(iso)) continue;
-      hours += 8;
+      add(iso, 8);
     }
   }
-  return hours;
+
+  let total = 0;
+  for (const h of hoursByDate.values()) total += h;
+  return total;
 }
 
 export async function getAttendanceEvents(attendanceId: string): Promise<any[]> {
