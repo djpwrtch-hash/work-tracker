@@ -604,6 +604,8 @@ export default function AttendancePage() {
     queryFn: async () => (await api.get('/attendance/monthly', { params: monthYear })).data,
     enabled: !loading && !!user,
   });
+  // "Today Worktime" is a live figure: it makes no sense on a past month's summary.
+  const isCurrentMonth = monthYear.month === now.getMonth() + 1 && monthYear.year === now.getFullYear();
 
   const calendarEvents = useMemo(() => data?.records?.map((r: any) => ({
     date: r.date,
@@ -1420,10 +1422,12 @@ export default function AttendancePage() {
                 <p className="text-xs text-slate-400">Total Working Time</p>
                 <p className="text-lg font-bold text-white mt-1">{formatHoursDays(monthly.totalWorkingHours)}</p>
               </div>
-              <div className="bg-slate-800 rounded-xl p-3">
-                <p className="text-xs text-slate-400">Today Worktime</p>
-                <p className="text-lg font-bold text-white mt-1">{formatDuration(getDisplayWorkingHours(today, now))}</p>
-              </div>
+              {isCurrentMonth && (
+                <div className="bg-slate-800 rounded-xl p-3">
+                  <p className="text-xs text-slate-400">Today Worktime</p>
+                  <p className="text-lg font-bold text-white mt-1">{formatDuration(getDisplayWorkingHours(today, now))}</p>
+                </div>
+              )}
               <div className="bg-slate-800 rounded-xl p-3">
                 <p className="text-xs text-slate-400">Standard Hours</p>
                 <p className="text-lg font-bold text-slate-300 mt-1">{formatHoursDays(monthly.standardHours ?? 0)}</p>

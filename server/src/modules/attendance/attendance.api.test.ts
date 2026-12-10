@@ -308,6 +308,75 @@ describe('extra work flow', () => {
     expect(Number(summary.body.regularHours)).toBeGreaterThanOrEqual(0);
   });
 
+  it('deducts approved leave from monthly standard hours (full day 8h, half day 4h)', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+
+    const getStandardHours = async () => {
+      const res = await request(app).get('/api/v1/attendance/monthly?year=2025&month=4').set(authHeader(token));
+      expect(res.status).toBe(200);
+      return Number(res.body.standardHours);
+    };
+    const insertLeave = (startDate: string, endDate: string, duration: string, status = 'approved', cancelledDates?: string[]) =>
+      db.prepare(
+        'INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration, cancelled_dates) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(randomUUID(), emp.id, 'casual', status, startDate, endDate, duration, cancelledDates ? JSON.stringify(cancelledDates) : null);
+
+    // April 2025 base = all working days (Sundays and applicable holidays excluded).
+    const base = await getStandardHours();
+
+    // Two full working days (Tue 2025-04-01, Wed 2025-04-02) → −16h.
+    await insertLeave('2025-04-01', '2025-04-02', 'full_day');
+    expect(await getStandardHours()).toBeCloseTo(base - 16, 2);
+
+    // Half day (2025-04-03) → −4h more.
+    await insertLeave('2025-04-03', '2025-04-03', 'half_day');
+    expect(await getStandardHours()).toBeCloseTo(base - 20, 2);
+
+    // Leave covering only a Sunday (2025-04-06) → no further deduction.
+    await insertLeave('2025-04-06', '2025-04-06', 'full_day');
+    expect(await getStandardHours()).toBeCloseTo(base - 20, 2);
+
+    // Three working days with one cancelled date → only the two remaining days (−16h).
+    await insertLeave('2025-04-07', '2025-04-09', 'full_day', 'approved', ['2025-04-08']);
+    expect(await getStandardHours()).toBeCloseTo(base - 36, 2);
+
+    // Pending leave never reduces the standard allowance.
+    await insertLeave('2025-04-10', '2025-04-10', 'full_day', 'pending');
+    expect(await getStandardHours()).toBeCloseTo(base - 36, 2);
+  });
+
+  it('groups attended statuses (work_end, half_day, remote, on_break) as present in monthly and history summaries', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const { token: dirToken } = await loginAs(dir.email, 'Password123!');
+
+    const insertRow = (date: string, status: string) =>
+      db.prepare(
+        "INSERT INTO attendance (id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, pause_minutes) VALUES (?, ?, ?, ?, '2025-06-01 09:00:00', '2025-06-01 18:00:00', 8, 0, 0)"
+      ).run(randomUUID(), emp.id, date, status);
+    await insertRow('2025-06-02', 'work_end');
+    await insertRow('2025-06-03', 'half_day');
+    await insertRow('2025-06-04', 'remote');
+    await insertRow('2025-06-05', 'on_break');
+    await insertRow('2025-06-06', 'present');
+    await insertRow('2025-06-07', 'absent');
+    await insertRow('2025-06-08', 'leave');
+
+    const monthly = await request(app).get('/api/v1/attendance/monthly?year=2025&month=6').set(authHeader(token));
+    expect(monthly.status).toBe(200);
+    expect(monthly.body.summary.present).toBe(5);
+    expect(monthly.body.summary.absent).toBe(1);
+    expect(monthly.body.summary.leave).toBe(1);
+
+    const history = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=6`).set(authHeader(dirToken));
+    expect(history.status).toBe(200);
+    expect(history.body.summary.present).toBe(5);
+    expect(history.body.summary.absent).toBe(1);
+    expect(history.body.summary.leave).toBe(1);
+  });
+
   it('rejects invalid extra-work payloads', async () => {
     const emp = await createUser({ role: 'employee', password: 'Password123!' });
     const empToken = (await loginAs(emp.email, 'Password123!')).token;

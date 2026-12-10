@@ -1,5 +1,5 @@
 import db, { uuid } from '../../db/index.js';
-import { getISTDate, getISTNow, parseUTC } from '../../lib/time.js';
+import { getISTDate, getISTNow, isSundayIST, parseUTC } from '../../lib/time.js';
 import { getIO } from '../../lib/socket.js';
 import { cache } from '../../lib/cache.js';
 import { AppError } from '../../lib/app-error.js';
@@ -92,6 +92,67 @@ function mapExtraWork(r: any) {
     employeeId: r.employee_id,
     createdAt: r.created_at,
   };
+}
+
+/** Statuses that count as an attended day (same convention as analytics). */
+const PRESENT_ATTENDANCE_STATUSES = ['present', 'work_end', 'on_break', 'half_day', 'remote'] as const;
+
+/**
+ * Group every attended status under `present`. A checked-out day is stored as
+ * work_end/half_day (never literally 'present'), so reading the raw status map
+ * would undercount present days.
+ */
+function normalizeAttendanceSummary(summary: Record<string, number>): Record<string, number> {
+  const present = PRESENT_ATTENDANCE_STATUSES.reduce((n, s) => n + (summary[s] ?? 0), 0);
+  return { ...summary, present };
+}
+
+/**
+ * Hours of approved leave inside [start, end] that remove standard working time:
+ * a full-day leave removes 8h per working date, a half-day leave 4h. Sundays,
+ * applicable holidays and cancelled dates are already excluded from the
+ * standard allowance, so they are skipped here (no double deduction).
+ */
+async function approvedLeaveHours(userId: string, start: string, end: string, excludedDates: Set<string>): Promise<number> {
+  const rows = await db.prepare(
+    "SELECT start_date, end_date, duration, cancelled_dates FROM leaves WHERE user_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ?"
+  ).all(userId, end, start) as any[];
+
+  let hours = 0;
+  for (const row of rows) {
+    // mysql2 returns JSON columns already parsed, but older rows/other drivers
+    // may hand back the raw string - accept both.
+    let cancelled: string[] = [];
+    const rawCancelled = row.cancelled_dates;
+    if (Array.isArray(rawCancelled)) cancelled = rawCancelled.map(String);
+    else if (typeof rawCancelled === 'string' && rawCancelled) {
+      try {
+        const parsed = JSON.parse(rawCancelled);
+        if (Array.isArray(parsed)) cancelled = parsed.map(String);
+      } catch { cancelled = []; }
+    }
+    const cancelledDates = new Set(cancelled);
+
+    const from = String(row.start_date).slice(0, 10) > start ? String(row.start_date).slice(0, 10) : start;
+    const to = String(row.end_date).slice(0, 10) < end ? String(row.end_date).slice(0, 10) : end;
+    if (from > to) continue;
+
+    if (row.duration === 'half_day') {
+      // Half-day leave is a single date by design: deduct 4h once.
+      if (!cancelledDates.has(from) && !isSundayIST(from) && !excludedDates.has(from)) hours += 4;
+      continue;
+    }
+
+    const cur = new Date(`${from}T00:00:00Z`);
+    const endD = new Date(`${to}T00:00:00Z`);
+    while (cur <= endD) {
+      const iso = cur.toISOString().split('T')[0]!;
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      if (cancelledDates.has(iso) || isSundayIST(iso) || excludedDates.has(iso)) continue;
+      hours += 8;
+    }
+  }
+  return hours;
 }
 
 export async function getAttendanceEvents(attendanceId: string): Promise<any[]> {
@@ -663,7 +724,7 @@ export class AttendanceService {
     return {
       year, month,
       records,
-      summary: (records as any[]).reduce((acc: Record<string, number>, r: any) => { if (r.status) acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {} as Record<string, number>),
+      summary: normalizeAttendanceSummary((records as any[]).reduce((acc: Record<string, number>, r: any) => { if (r.status) acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {} as Record<string, number>)),
       totalWorkingHours: agg.total_working_hours,
       totalOvertimeHours: agg.total_overtime_hours,
       overtimeDays: Math.floor(agg.total_overtime_hours / 8),
@@ -824,6 +885,7 @@ export class AttendanceService {
     const statusRows = await db.prepare('SELECT status, count(*) as count FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? GROUP BY status').all(userId, start, end) as any[];
     const summary: Record<string, number> = {};
     for (const r of statusRows) summary[r.status] = r.count;
+    const normalizedSummary = normalizeAttendanceSummary(summary);
 
     const agg = await db.prepare(`SELECT
       COALESCE(SUM(working_hours), 0) as total_working_hours,
@@ -842,7 +904,7 @@ export class AttendanceService {
     const totalOvertimeHours = overtimeRow?.overtime_hours ?? 0;
     const standardHours = overtimeRow?.standard_hours ?? 0;
 
-    return { year, month, summary, totalWorkingHours, totalOvertimeHours, standardHours, regularHours: totalWorkingHours - totalOvertimeHours, totalPauseMinutes, totalExtraWorkHours };
+    return { year, month, summary: normalizedSummary, totalWorkingHours, totalOvertimeHours, standardHours, regularHours: totalWorkingHours - totalOvertimeHours, totalPauseMinutes, totalExtraWorkHours };
   }
 
   static async calculateMonthlyOvertime(userId: string, year: number, month: number): Promise<void> {
@@ -876,16 +938,21 @@ export class AttendanceService {
       assigneesByHoliday.set(row.holiday_id, list);
     }
     let userHolidayCount = 0;
+    const applicableHolidayDates = new Set<string>();
     for (const h of allHolidays) {
       const dow = new Date(h.date + 'T00:00:00Z').getUTCDay();
       if (dow === 0) continue;
       const assignees = assigneesByHoliday.get(h.id) ?? [];
       if (assignees.length === 0 || assignees.includes(userId)) {
         userHolidayCount++;
+        applicableHolidayDates.add(String(h.date).slice(0, 10));
       }
     }
     const workingDays = totalDays - sundays - userHolidayCount;
-    const standardHours = workingDays * 8;
+    // Approved leave removes standard working time too (full day 8h, half day 4h);
+    // overtime is whatever exceeds the remaining standard allowance.
+    const leaveHours = await approvedLeaveHours(userId, start, end, applicableHolidayDates);
+    const standardHours = Math.max(0, workingDays * 8 - leaveHours);
     const overtimeHours = Math.max(0, Math.round((actualHours - standardHours) * 100) / 100);
 
     const id = uuid();
