@@ -12,9 +12,11 @@ interface ModalProps {
   title?: React.ReactNode;
   children: React.ReactNode;
   maxWidth?: string;
+  // Stacking class, so a modal opened from inside another modal can sit above it.
+  zIndexClass?: string;
 }
 
-export default function Modal({ open, onClose, title, children, maxWidth = 'max-w-lg' }: ModalProps) {
+export default function Modal({ open, onClose, title, children, maxWidth = 'max-w-lg', zIndexClass = 'z-50' }: ModalProps) {
   const wasOpen = useRef(false);
 
   useEffect(() => {
@@ -41,7 +43,7 @@ export default function Modal({ open, onClose, title, children, maxWidth = 'max-
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+    <div className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center`}>
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-sm"
         onClick={onClose}

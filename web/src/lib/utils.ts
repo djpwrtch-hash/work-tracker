@@ -55,6 +55,16 @@ export function formatISTTime(value: string | Date | null | undefined): string {
 
 export const DAY_HOURS = 8;
 
+// Attendance rows are editable only for past dates: today's live record is not
+// manually editable, and synthetic extra-work-only rows ('xw-…') have no
+// attendance record to patch.
+export function canEditAttendanceRecord(record: { id?: string | null; date?: string | Date | null } | null | undefined, today: string): boolean {
+  if (!record || !record.date) return false;
+  if (String(record.id ?? '').startsWith('xw-')) return false;
+  const iso = record.date instanceof Date ? record.date.toISOString().slice(0, 10) : String(record.date).slice(0, 10);
+  return iso < today;
+}
+
 export function dayTypeLabel(status: string, workingHours?: number | null): string {
   switch (status) {
     case 'work_end': return 'Full Day';

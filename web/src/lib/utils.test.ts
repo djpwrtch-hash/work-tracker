@@ -11,6 +11,7 @@ import {
   formatWorkedDuration,
   getInitials,
   monthRange,
+  canEditAttendanceRecord,
   parseServerTime,
   statusColor,
 } from './utils';
@@ -212,5 +213,25 @@ describe('monthRange', () => {
     expect(monthRange(2026, 4)).toEqual({ start: '2026-04-01', end: '2026-04-30' });
     expect(monthRange(2024, 2)).toEqual({ start: '2024-02-01', end: '2024-02-29' });
     expect(monthRange(2026, 2)).toEqual({ start: '2026-02-01', end: '2026-02-28' });
+  });
+});
+
+describe('canEditAttendanceRecord', () => {
+  const today = '2026-12-10';
+
+  it('allows past attendance rows', () => {
+    expect(canEditAttendanceRecord({ id: 'a1', date: '2026-12-09' }, today)).toBe(true);
+    expect(canEditAttendanceRecord({ id: 'a1', date: new Date('2026-11-30T10:00:00Z') }, today)).toBe(true);
+  });
+
+  it('blocks today, future and missing dates', () => {
+    expect(canEditAttendanceRecord({ id: 'a1', date: '2026-12-10' }, today)).toBe(false);
+    expect(canEditAttendanceRecord({ id: 'a1', date: '2026-12-11' }, today)).toBe(false);
+    expect(canEditAttendanceRecord({ id: 'a1', date: null }, today)).toBe(false);
+    expect(canEditAttendanceRecord(null, today)).toBe(false);
+  });
+
+  it('blocks synthetic extra-work-only rows', () => {
+    expect(canEditAttendanceRecord({ id: 'xw-u1-2026-12-05', date: '2026-12-05' }, today)).toBe(false);
   });
 });

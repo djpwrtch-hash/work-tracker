@@ -6,7 +6,7 @@ import { api, getApiError } from '@/lib/api';
 import { listenOnSocket } from '@/lib/socket';
 import { captureLocation, getLocationErrorMessage, checkPermissionState } from '@/lib/location';
 import { useNow } from '@/lib/useNow';
-import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE, monthRange } from '@/lib/utils';
+import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE, monthRange, canEditAttendanceRecord } from '@/lib/utils';
 import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from 'react';
 import { LogIn, LogOut, Play, Loader2, Clock, Coffee, Download, History, Trash2, ChevronDown, ChevronRight, Pencil, MapPin } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
@@ -463,7 +463,7 @@ export default function AttendancePage() {
     onSuccess: () => {
       toast.success('Attendance updated');
       setEditRecord(null);
-      qc.invalidateQueries({ predicate: (q) => ['attendance', 'todayAtt', 'todayAll', 'monthlySummary'].includes(q.queryKey[0] as string) });
+      qc.invalidateQueries({ predicate: (q) => ['attendance', 'todayAtt', 'todayAll', 'monthlySummary', 'userHistory'].includes(q.queryKey[0] as string) });
     },
     onError: (e: any) => toast.error(getApiError(e, 'Failed to update attendance')),
   });
@@ -1509,10 +1509,9 @@ export default function AttendancePage() {
             )
           }
           actions={isAdmin ? (r: any) => {
-            // Synthetic extra-work-only rows have no attendance record to edit.
-            if (String(r.id ?? '').startsWith('xw-')) return null;
-            // Edit only past (non-today) records — today's live attendance is not manually editable
-            if (dateOnlyOf(r.date) >= getISTToday(now)) return null;
+            // Edit only past (non-today) records; today's live attendance is not
+            // manually editable and synthetic extra-work rows have no record.
+            if (!canEditAttendanceRecord(r, getISTToday(now))) return null;
             return (
               <button onClick={() => startEdit(r)} aria-label="Edit attendance" title="Edit attendance" className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition text-xs font-medium">
                 <Pencil className="h-3.5 w-3.5" />Edit
@@ -1552,7 +1551,7 @@ export default function AttendancePage() {
       />
 
       {/* Edit Attendance Modal */}
-      <Modal open={!!editRecord} onClose={() => setEditRecord(null)} title={editRecord ? `Edit Attendance — ${dateOnlyOf(editRecord.date)}` : 'Edit Attendance'}>
+      <Modal open={!!editRecord} onClose={() => setEditRecord(null)} zIndexClass="z-[60]" title={editRecord ? `Edit Attendance — ${dateOnlyOf(editRecord.date)}` : 'Edit Attendance'}>
         {editRecord && (
           <div className="space-y-4">
             <p className="text-xs text-slate-500">{editRecord.first_name ? `${editRecord.first_name} ${editRecord.last_name} · ${editRecord.employee_id}` : 'Today’s attendance record'}</p>
@@ -1608,7 +1607,7 @@ export default function AttendancePage() {
       {/* History Modal */}
       <Modal
         open={!!historyUser}
-        onClose={() => { setHistoryUser(null); setHistoryDateRange(null); }}
+        onClose={() => { if (editRecord) return; setHistoryUser(null); setHistoryDateRange(null); }}
         maxWidth="max-w-4xl"
         title={historyUser ? <><span>{historyUser.first_name} {historyUser.last_name}</span><span className="block text-xs font-normal text-slate-400 mt-0.5">{historyUser.employee_id} &middot; {historyUser.role}</span></> : ''}
       >
@@ -1676,7 +1675,7 @@ export default function AttendancePage() {
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-slate-800 bg-slate-900/80">
-                          <th className="px-4 py-3 w-8"></th>
+                          <th className="px-4 py-3 w-16"></th>
                           {historyColumns.map(c => (
                             <th key={c.key} className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase tracking-wide whitespace-nowrap">{c.header}</th>
                           ))}
@@ -1708,13 +1707,23 @@ export default function AttendancePage() {
                             <Fragment key={r.id}>
                               <tr className="hover:bg-slate-800/40 transition">
                                 <td className="px-4 py-3">
-                                  {recordHasPause ? (
-                                    <button onClick={() => toggleRowExpand(r.id)} className="text-slate-400 hover:text-white transition">
-                                      {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                                    </button>
-                                  ) : (
-                                    <span className="w-4 inline-block" />
-                                  )}
+                                  <div className="flex items-center gap-1">
+                                    {recordHasPause ? (
+                                      <button onClick={() => toggleRowExpand(r.id)} className="text-slate-400 hover:text-white transition">
+                                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                                      </button>
+                                    ) : (
+                                      <span className="w-4 inline-block" />
+                                    )}
+                                    {canEditAttendanceRecord(r, getISTToday(now)) && (
+                                      <button
+                                        onClick={() => startEdit({ ...r, first_name: historyUser?.first_name, last_name: historyUser?.last_name, employee_id: historyUser?.employee_id })}
+                                        aria-label="Edit attendance" title="Edit attendance"
+                                        className="p-1 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                                 {historyColumns.map(c => (
                                   <td key={c.key} className="px-4 py-3 text-slate-300">{c.render(r)}</td>
@@ -1778,6 +1787,13 @@ export default function AttendancePage() {
                           </div>
                         ))}
                       </dl>
+                      {canEditAttendanceRecord(r, getISTToday(now)) && (
+                        <button
+                          onClick={() => startEdit({ ...r, first_name: historyUser?.first_name, last_name: historyUser?.last_name, employee_id: historyUser?.employee_id })}
+                          className="mt-3 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white transition text-xs font-medium">
+                          <Pencil className="h-3.5 w-3.5" />Edit
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
