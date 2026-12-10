@@ -823,6 +823,23 @@ const migrations: Array<{ version: number; name: string; up: () => Promise<void>
       `);
     },
   },
+  {
+    version: 42,
+    name: 'instruments',
+    up: async () => {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS instruments (
+          id VARCHAR(36) PRIMARY KEY,
+          title VARCHAR(255) NOT NULL,
+          text TEXT NULL,
+          created_by VARCHAR(36) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+        )
+      `);
+    },
+  },
 ];
 
 await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (

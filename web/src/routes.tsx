@@ -20,6 +20,7 @@ const Files = lazy(() => import('./pages/Files'));
 const EmployeeDatabase = lazy(() => import('./pages/EmployeeDatabase'));
 const Team = lazy(() => import('./pages/Team'));
 const Holidays = lazy(() => import('./pages/Holidays'));
+const Instruments = lazy(() => import('./pages/Instruments'));
 const Departments = lazy(() => import('./pages/Departments'));
 const Roles = lazy(() => import('./pages/Roles'));
 const Users = lazy(() => import('./pages/Users'));
@@ -54,6 +55,7 @@ export default function AppRoutes() {
       <Route path="/employee-database" element={<RequireRole roles={['director', 'hr']}>{withSuspense(<EmployeeDatabase />)}</RequireRole>} />
       <Route path="/team" element={withSuspense(<Team />)} />
       <Route path="/holidays" element={withSuspense(<Holidays />)} />
+      <Route path="/instruments" element={withSuspense(<Instruments />)} />
       <Route path="/departments" element={withSuspense(<Departments />)} />
       <Route path="/roles" element={<RequireRole roles={['director', 'hr']}>{withSuspense(<Roles />)}</RequireRole>} />
       <Route path="/users" element={<RequireRole roles={['director']}>{withSuspense(<Users />)}</RequireRole>} />

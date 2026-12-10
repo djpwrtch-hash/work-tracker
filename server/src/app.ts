@@ -35,6 +35,7 @@ import documentsRoutes from './modules/documents/documents.routes.js';
 import notificationsRoutes from './modules/notifications/notifications.routes.js';
 import activityLogsRoutes from './modules/activity-logs/activity-logs.routes.js';
 import holidaysRoutes from './modules/holidays/holidays.routes.js';
+import instrumentsRoutes from './modules/instruments/instruments.routes.js';
 import analyticsRoutes from './modules/analytics/analytics.routes.js';
 import systemRoutes from './modules/system/system.routes.js';
 import filesRoutes from './modules/files/files.routes.js';
@@ -274,6 +275,7 @@ export function createApp() {
   app.use(`${api}/notifications`, notificationsRoutes);
   app.use(`${api}/activity-logs`, activityLogsRoutes);
   app.use(`${api}/holidays`, holidaysRoutes);
+  app.use(`${api}/instruments`, instrumentsRoutes);
   app.use(`${api}/analytics`, analyticsRoutes);
   app.use(`${api}/system`, systemRoutes);
   app.use(`${api}/files`, filesRoutes);

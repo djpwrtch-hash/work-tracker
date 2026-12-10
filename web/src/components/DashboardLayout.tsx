@@ -9,7 +9,7 @@ import NotificationBell from './NotificationBell';
 import {
   LayoutDashboard, CalendarCheck, ClipboardList, FileText, CalendarDays,
   LogOut, Menu, History, Users, Building2, UserCog, BarChart3,
-  Sun, ScrollText, Settings, FileBadge, Database, FolderOpen, Shield, ShieldCheck, MessageCircle,
+  Sun, ScrollText, Settings, FileBadge, Database, FolderOpen, Shield, ShieldCheck, MessageCircle, Wrench,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
@@ -109,6 +109,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Employee Database', href: '/employee-database', icon: Database, show: isAdminOrHr },
     { name: 'Project Team', href: '/team', icon: Users, show: true },
     { name: 'Holidays', href: '/holidays', icon: Sun, show: isAdminOrHr },
+    { name: 'Instruments', href: '/instruments', icon: Wrench, show: true },
     { name: 'Departments', href: '/departments', icon: Building2, show: true },
     { name: 'Roles', href: '/roles', icon: ShieldCheck, show: isAdminOrHr },
     { name: 'Users', href: '/users', icon: UserCog, show: isAdmin },
