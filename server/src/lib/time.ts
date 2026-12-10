@@ -85,6 +85,18 @@ export function getISTNow(): Date {
   return new Date(now.getTime() + (timezoneOffsetMinutes(now) + now.getTimezoneOffset()) * 60000);
 }
 
+// The instant at the end (23:59:59) of a business-timezone calendar date,
+// returned as UTC. Used to cap cross-day durations (e.g. a missed check-out
+// closed the next morning) so they never span more than their own day.
+export function endOfBusinessDate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const wall = Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1, 23, 59, 59);
+  // The offset depends on the instant (DST), so resolve it twice.
+  let instant = wall;
+  for (let i = 0; i < 2; i++) instant = wall - timezoneOffsetMinutes(new Date(instant)) * 60000;
+  return new Date(instant);
+}
+
 export function isISTPast(hours: number, minutes: number): boolean {
   const now = getISTNow();
   return (now.getHours() * 60 + now.getMinutes()) > (hours * 60 + minutes);

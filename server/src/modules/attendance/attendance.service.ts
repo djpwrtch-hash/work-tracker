@@ -1,5 +1,5 @@
 import db, { uuid } from '../../db/index.js';
-import { getISTDate, getISTNow, isSundayIST, parseUTC } from '../../lib/time.js';
+import { getISTDate, getISTNow, isSundayIST, parseUTC, endOfBusinessDate } from '../../lib/time.js';
 import { getIO } from '../../lib/socket.js';
 import { cache } from '../../lib/cache.js';
 import { AppError } from '../../lib/app-error.js';
@@ -345,16 +345,21 @@ export class AttendanceService {
 
     const now = new Date();
     const nowIso = now.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+    // Closing a missed (previous-day) check-out must not span into today: cap
+    // the row's end at the end of its own business date. `now` is still used
+    // for updated_at, activity logs and notifications.
+    const checkoutAt = today !== realToday ? endOfBusinessDate(today) : now;
+    const checkoutIso = checkoutAt.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
     const loginTime = rec.login_time ? parseUTC(rec.login_time) : now;
 
     let pauseMinutes = Number(rec.pause_minutes ?? 0) || 0;
     if (rec.pause_start_time && !rec.pause_end_time) {
       const pauseStart = parseUTC(rec.pause_start_time);
-      pauseMinutes += Math.round((now.getTime() - pauseStart.getTime()) / 600) / 100;
-      logEvent(rec.id, userId, 'pause_end', {}, nowIso);
+      pauseMinutes += Math.round((checkoutAt.getTime() - pauseStart.getTime()) / 600) / 100;
+      logEvent(rec.id, userId, 'pause_end', {}, checkoutIso);
     }
 
-    const totalMs = now.getTime() - loginTime.getTime();
+    const totalMs = checkoutAt.getTime() - loginTime.getTime();
     const rawHours = Math.round((totalMs / 3600000) * 100) / 100;
     const pauseHours = Math.round((pauseMinutes / 60) * 100) / 100;
     const workingHours = Math.max(0, Math.round((rawHours - pauseHours) * 100) / 100);
@@ -370,7 +375,7 @@ export class AttendanceService {
       latitude = COALESCE(?, latitude), longitude = COALESCE(?, longitude),
       location_accuracy = COALESCE(?, location_accuracy), location_captured_at = COALESCE(?, location_captured_at),
       status = ?, updated_at = ? WHERE id = ?`)
-      .run(nowIso, workingHours, overtimeHours, pauseMinutes, rec.pause_start_time ? nowIso : null, input?.latitude ?? null, input?.longitude ?? null, input?.accuracy ?? null, input?.locationCapturedAt ?? null, status, nowIso, rec.id);
+      .run(checkoutIso, workingHours, overtimeHours, pauseMinutes, rec.pause_start_time ? checkoutIso : null, input?.latitude ?? null, input?.longitude ?? null, input?.accuracy ?? null, input?.locationCapturedAt ?? null, status, nowIso, rec.id);
 
     const updated = await db.prepare('SELECT * FROM attendance WHERE id = ?').get(rec.id);
     logEvent(rec.id, userId, 'check_out', input, nowIso);

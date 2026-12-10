@@ -3,7 +3,7 @@ import request from 'supertest';
 import { randomUUID } from 'crypto';
 import { app, createUser, loginAs, authHeader } from '../../test/helpers.js';
 import db from '../../db/index.js';
-import { getISTNow } from '../../lib/time.js';
+import { getISTNow, getISTDateFromISO, parseUTC, endOfBusinessDate } from '../../lib/time.js';
 
 const LOC = {
   latitude: 20.2961,
@@ -455,8 +455,21 @@ describe('missed check-out correction flow', () => {
     const checkout = await request(app).post('/api/v1/attendance/check-out').set(authHeader(token)).send({});
     expect(checkout.status).toBe(200);
 
-    const stale = await db.prepare('SELECT logout_time FROM attendance WHERE id = ?').get(staleId) as any;
+    const stale = await db.prepare('SELECT logout_time, working_hours, overtime_hours FROM attendance WHERE id = ?').get(staleId) as any;
     expect(stale.logout_time).not.toBeNull();
+
+    // A missed check-out closed the next day is capped at the end of its own
+    // date: the row never spans two days.
+    const expectedEnd = endOfBusinessDate(yesterdayStr);
+    expect(parseUTC(stale.logout_time).getTime()).toBe(expectedEnd.getTime());
+    expect(getISTDateFromISO(parseUTC(stale.logout_time).toISOString())).toBe(yesterdayStr);
+    expect(Number(stale.working_hours)).toBeLessThanOrEqual(24);
+    // Same-day login -> end-of-day difference (times are stored as UTC).
+    const loginUtc = parseUTC(`${yesterdayStr} 09:00:00`);
+    const expectedHours = Math.round(((expectedEnd.getTime() - loginUtc.getTime()) / 3600000) * 100) / 100;
+    expect(Number(stale.working_hours)).toBeCloseTo(expectedHours, 1);
+    // Overtime is the same-day excess over 8h, not a two-day figure.
+    expect(Number(stale.overtime_hours)).toBeCloseTo(Math.max(0, expectedHours - 8), 1);
 
     const mine = await request(app).get('/api/v1/attendance/correction-requests/mine').set(authHeader(token));
     expect(mine.body.status).toBe('pending');
