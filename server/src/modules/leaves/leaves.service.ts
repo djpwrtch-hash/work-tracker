@@ -123,40 +123,47 @@ function yearOf(date: string | Date): number {
 }
 
 /**
- * Days an approved leave row draws from `year`'s allowance: working days in the
- * row's range (clamped to the year, Sundays and holidays excluded) minus dates
- * that were cancelled; a half-day leave is a single date worth 0.5.
- * Shared by the usage total and the per-type balance breakdown so they agree.
+ * Days an approved leave row draws from `year`'s allowance, keyed by date:
+ * working days in the row's range (clamped to the year, Sundays and holidays
+ * excluded) minus dates that were cancelled; a half-day leave is a single date
+ * worth 0.5. Callers merge the maps so overlapping rows charge a date once.
  */
-async function effectiveLeaveDays(userId: string, row: any, year: number, holidayCache: Map<string, any[]>): Promise<number> {
+async function effectiveLeaveDaysByDate(userId: string, row: any, year: number, holidayCache: Map<string, any[]>): Promise<Map<string, number>> {
+  const days = new Map<string, number>();
   const start = dateOnly(row.start_date);
   const end = dateOnly(row.end_date);
   const leaveYear = row.leave_year ?? yearOf(start);
-  if (leaveYear !== year) return 0;
+  if (leaveYear !== year) return days;
 
   const cancelled = new Set(parseJsonArray(row.cancelled_dates));
-  if (row.duration === 'half_day') {
-    // A half-day leave is a single date by design; if it's cancelled it counts as 0.
-    return cancelled.has(start) ? 0 : 0.5;
-  }
-
   const yearStart = `${year}-01-01`;
   const yearEnd = `${year}-12-31`;
   const clampStart = start < yearStart ? yearStart : start;
   const clampEnd = end > yearEnd ? yearEnd : end;
-  if (clampStart > clampEnd) return 0;
+  if (clampStart > clampEnd) return days;
 
   const excluded = await getExcludedDates(userId, clampStart, clampEnd, holidayCache);
+  if (row.duration === 'half_day') {
+    // A half-day leave is a single date by design. Sundays, applicable
+    // holidays and cancelled dates are not working days: nothing is drawn.
+    if (!cancelled.has(start) && !isSundayIST(start) && !excluded.has(start)) days.set(start, 0.5);
+    return days;
+  }
+
   const cur = new Date(`${clampStart}T00:00:00Z`);
   const endD = new Date(`${clampEnd}T00:00:00Z`);
-  let days = 0;
   while (cur <= endD) {
     const iso = cur.toISOString().split('T')[0]!;
     cur.setUTCDate(cur.getUTCDate() + 1);
     if (isSundayIST(iso) || excluded.has(iso) || cancelled.has(iso)) continue;
-    days++;
+    days.set(iso, 1);
   }
   return days;
+}
+
+/** Merge per-date leave days: an overlapping row can only charge a date once (largest wins). */
+function mergeLeaveDays(target: Map<string, number>, source: Map<string, number>): void {
+  for (const [date, days] of source) target.set(date, Math.max(target.get(date) ?? 0, days));
 }
 
 interface LeaveUsage {
@@ -189,16 +196,17 @@ async function computeUsage(userId: string, year: number): Promise<LeaveUsage> {
   const holidayCache = new Map<string, any[]>();
   holidayCache.set(`${globalStart}:${globalEnd}`, allHolidays);
 
-  const byYear = new Map<number, number>();
+  const byYear = new Map<number, Map<string, number>>();
   for (const r of requests) {
     const ry = r.leave_year ?? yearOf(r.start_date);
-    byYear.set(ry, (byYear.get(ry) ?? 0) + await effectiveLeaveDays(userId, r, ry, holidayCache));
+    if (!byYear.has(ry)) byYear.set(ry, new Map());
+    mergeLeaveDays(byYear.get(ry)!, await effectiveLeaveDaysByDate(userId, r, ry, holidayCache));
   }
 
   // Each year uses pro-rated entitlement (based on joining date). Days beyond it are extra leave.
   const entitlement = await entitlementForYear(userId, year);
   const available = entitlement.total;
-  const totalUsed = byYear.get(year) ?? 0;
+  const totalUsed = [...(byYear.get(year)?.values() ?? [])].reduce((a, b) => a + b, 0);
   const nonExtraUsed = Math.min(available, totalUsed);
   const extraUsed = totalUsed - nonExtraUsed;
 
@@ -236,10 +244,15 @@ export class LeavesService {
       const overlap = await db.prepare("SELECT id FROM leaves WHERE user_id = ? AND status IN ('pending', 'approved') AND NOT (end_date < ? OR start_date > ?)").get(userId, startDate, endDate);
       if (overlap) throw new AppError(409, 'Leave request overlaps with existing leave');
       const id = uuid();
+      // A leave must cover at least one working day: Sundays and holidays that
+      // apply to this user are not working days, so there is nothing to take
+      // leave for (neither full day nor half day) on such dates alone.
+      const workingDays = await workingDates(userId, startDate, endDate);
+      if (workingDays.length === 0) {
+        throw new AppError(400, 'Cannot apply for leave: the selected dates are not working days (Sunday or holiday)');
+      }
       let extra = 0;
-      let workingDays: string[] = [];
       if (isAutoApprove) {
-        workingDays = await workingDates(userId, startDate, endDate);
         if (duration === 'half_day') {
           extra = await computeRequestExtra(userId, leaveYear, 0.5);
         } else {
@@ -251,7 +264,7 @@ export class LeavesService {
         .run(id, userId, input.type, startDate, endDate, input.reason ?? null, status, deductedFrom, leaveYear, extra, duration, halfDayPeriod);
 
       if (isAutoApprove) {
-        const dates = workingDays.length > 0 ? workingDays : await workingDates(userId, startDate, endDate);
+        const dates = workingDays;
         const durationNote = duration === 'half_day' ? ` half-day leave (${halfDayPeriod})` : ' leave';
         const notes = `${input.type}${durationNote} - ${input.reason ?? ''}`;
         const CHUNK = 500;
@@ -331,7 +344,7 @@ export class LeavesService {
   }
 
   static async getById(id: string, userId: string, role: string) {
-    const l = await db.prepare('SELECT id, user_id, type, start_date, end_date, reason, status, review_comment, reviewed_by_id, reviewed_at, deducted_from, extra, leave_year, created_at, updated_at FROM leaves WHERE id = ?').get(id) as any;
+    const l = await db.prepare('SELECT id, user_id, type, start_date, end_date, reason, status, review_comment, reviewed_by_id, reviewed_at, deducted_from, extra, leave_year, duration, half_day_period, cancelled_dates, created_at, updated_at FROM leaves WHERE id = ?').get(id) as any;
     if (!l) throw new AppError(404, 'Leave not found');
     if (role === 'employee' && l.user_id !== userId) throw new AppError(403, 'Forbidden');
     return mapLeave(l);
@@ -356,8 +369,17 @@ export class LeavesService {
     const holidayCache = new Map<string, any[]>();
     holidayCache.set(`${start}:${end}`, allHolidays);
 
+    // Charge each date once even when approved rows overlap: the first row
+    // (oldest, rows are ordered by created_at) owns the date, a larger
+    // deduction from a later row only adds the difference.
+    const chargedDates = new Map<string, number>();
     for (const r of rows) {
-      const days = await effectiveLeaveDays(userId, r, currentYear, holidayCache);
+      const rowDays = await effectiveLeaveDaysByDate(userId, r, currentYear, holidayCache);
+      let days = 0;
+      for (const [date, d] of rowDays) {
+        const already = chargedDates.get(date) ?? 0;
+        if (d > already) { days += d - already; chargedDates.set(date, d); }
+      }
       if (days <= 0) continue;
 
       let spill = days;

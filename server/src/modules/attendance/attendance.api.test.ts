@@ -341,6 +341,10 @@ describe('extra work flow', () => {
     await insertLeave('2025-04-07', '2025-04-09', 'full_day', 'approved', ['2025-04-08']);
     expect(await getStandardHours()).toBeCloseTo(base - 36, 2);
 
+    // Half day on a Sunday (2025-04-06) → still no deduction.
+    await insertLeave('2025-04-06', '2025-04-06', 'half_day');
+    expect(await getStandardHours()).toBeCloseTo(base - 36, 2);
+
     // Pending leave never reduces the standard allowance.
     await insertLeave('2025-04-10', '2025-04-10', 'full_day', 'pending');
     expect(await getStandardHours()).toBeCloseTo(base - 36, 2);
