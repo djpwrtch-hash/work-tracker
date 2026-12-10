@@ -6,7 +6,7 @@ import { api, getApiError } from '@/lib/api';
 import { listenOnSocket } from '@/lib/socket';
 import { captureLocation, getLocationErrorMessage, checkPermissionState } from '@/lib/location';
 import { useNow } from '@/lib/useNow';
-import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE } from '@/lib/utils';
+import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE, monthRange } from '@/lib/utils';
 import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from 'react';
 import { LogIn, LogOut, Play, Loader2, Clock, Coffee, Download, History, Trash2, ChevronDown, ChevronRight, Pencil, MapPin } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
@@ -580,7 +580,7 @@ export default function AttendancePage() {
   }, [pauseLogData]);
 
   const { data, isLoading: listLoading } = useQuery({
-    queryKey: ['attendance', isAdmin, advancedFilters, historyMode, page],
+    queryKey: ['attendance', isAdmin, advancedFilters, historyMode, page, historyMode ? null : monthYear],
     queryFn: async () => {
       const daterange = advancedFilters.dateRange;
       const params: Record<string, any> = { ...advancedFilters, limit: 50 };
@@ -591,6 +591,13 @@ export default function AttendancePage() {
       if (daterange?.from) params.startDate = daterange.from;
       if (daterange?.to) params.endDate = daterange.to;
       delete params.dateRange;
+      // Live view follows the monthly-summary month selector. An explicit
+      // date filter (advanced filter or history inputs) always wins.
+      if (!historyMode && !params.startDate && !params.endDate) {
+        const { start, end } = monthRange(monthYear.year, monthYear.month);
+        params.startDate = start;
+        params.endDate = end;
+      }
       if (historyMode) params.page = page;
       return (await api.get(isAdmin ? '/attendance' : '/attendance/my', { params })).data;
     },
@@ -1483,6 +1490,13 @@ export default function AttendancePage() {
         )}
 
         {/* Attendance Table */}
+        <div className="flex items-center justify-between px-1">
+          <p className="text-xs font-medium text-slate-400">
+            {historyMode
+              ? (advancedFilters.startDate || advancedFilters.endDate ? 'History · filtered by date' : 'History · all dates')
+              : `Showing ${new Date(monthYear.year, monthYear.month - 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })}`}
+          </p>
+        </div>
         <ResponsiveTable
           columns={mainColumns}
           data={filteredRecords}

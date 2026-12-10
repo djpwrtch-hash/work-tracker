@@ -10,6 +10,7 @@ import {
   formatOvertimeHours,
   formatWorkedDuration,
   getInitials,
+  monthRange,
   parseServerTime,
   statusColor,
 } from './utils';
@@ -199,5 +200,17 @@ describe('statusColor', () => {
 
   it('returns the default class for an unknown status', () => {
     expect(statusColor('mystery')).toBe('bg-slate-500/15 text-slate-400 border-slate-500/20');
+  });
+});
+
+describe('monthRange', () => {
+  it('returns the first and last day of a month', () => {
+    expect(monthRange(2026, 12)).toEqual({ start: '2026-12-01', end: '2026-12-31' });
+  });
+
+  it('handles a 30-day month and February in a leap year', () => {
+    expect(monthRange(2026, 4)).toEqual({ start: '2026-04-01', end: '2026-04-30' });
+    expect(monthRange(2024, 2)).toEqual({ start: '2024-02-01', end: '2024-02-29' });
+    expect(monthRange(2026, 2)).toEqual({ start: '2026-02-01', end: '2026-02-28' });
   });
 });

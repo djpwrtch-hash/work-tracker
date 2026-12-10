@@ -25,6 +25,13 @@ export function formatDateTime(date: string | Date) {
 
 export const IST_TIMEZONE = 'Asia/Kolkata';
 
+// First and last calendar date of a month, as YYYY-MM-DD (month is 1-based).
+export function monthRange(year: number, month: number): { start: string; end: string } {
+  const mm = String(month).padStart(2, '0');
+  const lastDay = new Date(year, month, 0).getDate();
+  return { start: `${year}-${mm}-01`, end: `${year}-${mm}-${String(lastDay).padStart(2, '0')}` };
+}
+
 // Server stores datetimes as UTC strings like "YYYY-MM-DD HH:mm:ss". Parse
 // them as UTC (not browser-local) so display math matches the real instant.
 export function parseServerTime(value: string | Date | null | undefined): Date | null {
