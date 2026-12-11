@@ -71,6 +71,7 @@ export const updateAttendanceSchema = z.object({
   logoutTime: dbDatetimeISO.optional(),
   workingHours: z.number().min(0).optional(),
   overtimeHours: z.number().min(0).optional(),
+  overtimeManual: z.boolean().optional(),
   pauseStartTime: dbDatetimeISO.optional(),
   pauseEndTime: dbDatetimeISO.optional(),
   pauseMinutes: z.number().min(0).optional(),

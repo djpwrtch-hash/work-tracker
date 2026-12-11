@@ -115,7 +115,7 @@ function normalizeAttendanceSummary(summary: Record<string, number>): Record<str
  * standard allowance, so they are skipped here (no double deduction).
  * Overlapping leave rows are de-duplicated per date (the largest deduction wins).
  */
-async function approvedLeaveHours(userId: string, start: string, end: string, excludedDates: Set<string>): Promise<number> {
+async function approvedLeaveHours(userId: string, start: string, end: string, excludedDates: Set<string>, workedDates: Set<string> = new Set()): Promise<number> {
   const rows = await db.prepare(
     "SELECT start_date, end_date, duration, cancelled_dates FROM leaves WHERE user_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ?"
   ).all(userId, end, start) as any[];
@@ -144,6 +144,10 @@ async function approvedLeaveHours(userId: string, start: string, end: string, ex
       const iso = cur.toISOString().split('T')[0]!;
       cur.setUTCDate(cur.getUTCDate() + 1);
       if (cancelledDates.has(iso) || isSundayIST(iso) || excludedDates.has(iso)) continue;
+      // A full-day leave on a date the employee actually worked is treated as a
+      // normal working day instead (no 8h standard deduction). The leave record
+      // stays; HR can still cancel it.
+      if (workedDates.has(iso)) continue;
       add(iso, 8);
     }
   }
@@ -151,6 +155,161 @@ async function approvedLeaveHours(userId: string, start: string, end: string, ex
   let total = 0;
   for (const h of hoursByDate.values()) total += h;
   return total;
+}
+
+/** YYYY-MM-DD in the business timezone, tolerant of Date/string DB values. */
+function dateOnly(v: any): string {
+  return String(v ?? '').slice(0, 10);
+}
+
+/** Inclusive list of calendar dates between two YYYY-MM-DD strings. */
+function datesInRange(from: string, to: string): string[] {
+  const out: string[] = [];
+  const cur = new Date(`${from}T00:00:00Z`);
+  const endD = new Date(`${to}T00:00:00Z`);
+  while (cur <= endD) {
+    out.push(cur.toISOString().split('T')[0]!);
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  return out;
+}
+
+/**
+ * Holidays that actually apply to this user inside [start, end]. Assignee-less
+ * holidays apply to everyone; assigned holidays only to their assignees.
+ */
+async function applicableHolidayDates(userId: string, start: string, end: string): Promise<Set<string>> {
+  const dates = new Set<string>();
+  const holidays = await db.prepare('SELECT id, date FROM holidays WHERE date >= ? AND date <= ?').all(start, end) as any[];
+  if (holidays.length === 0) return dates;
+
+  const ids = holidays.map((h: any) => h.id);
+  const placeholders = ids.map(() => '?').join(',');
+  const assignees = await db.prepare(
+    `SELECT holiday_id, user_id FROM holiday_assignees WHERE holiday_id IN (${placeholders})`
+  ).all(...ids) as any[];
+
+  const byHoliday = new Map<string, string[]>();
+  for (const a of assignees) {
+    const list = byHoliday.get(a.holiday_id) ?? [];
+    list.push(a.user_id);
+    byHoliday.set(a.holiday_id, list);
+  }
+
+  for (const h of holidays) {
+    const date = dateOnly(h.date);
+    if (isSundayIST(date)) continue;
+    const list = byHoliday.get(h.id) ?? [];
+    if (list.length === 0 || list.includes(userId)) dates.add(date);
+  }
+  return dates;
+}
+
+/** Working days in [from, to]: excludes Sundays and applicable holidays. */
+function countWorkingDays(from: string, to: string, holidayDates: Set<string>): number {
+  let count = 0;
+  for (const date of datesInRange(from, to)) {
+    if (isSundayIST(date) || holidayDates.has(date)) continue;
+    count++;
+  }
+  return count;
+}
+
+/** Dates where the user has a real attendance record (login captured). */
+async function workedDatesInRange(userId: string, start: string, end: string): Promise<Set<string>> {
+  const rows = await db.prepare(
+    'SELECT DISTINCT date FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND login_time IS NOT NULL'
+  ).all(userId, start, end) as any[];
+  return new Set(rows.map((r: any) => dateOnly(r.date)));
+}
+
+/**
+ * Live elapsed hours for an open (not checked-out) record on `date`.
+ * Completed rows are excluded here because they are summed from working_hours.
+ */
+async function liveOpenHours(userId: string, date: string): Promise<number> {
+  const row = await db.prepare(
+    'SELECT login_time, logout_time, pause_minutes, pause_start_time, pause_end_time FROM attendance WHERE user_id = ? AND date = ?'
+  ).get(userId, date) as any;
+  if (!row || !row.login_time || row.logout_time) return 0;
+
+  const now = new Date();
+  const login = parseUTC(row.login_time);
+  if (isNaN(login.getTime())) return 0;
+  let pauseMs = (Number(row.pause_minutes ?? 0) || 0) * 60000;
+  if (row.pause_start_time && !row.pause_end_time) {
+    const pauseStart = parseUTC(row.pause_start_time);
+    if (!isNaN(pauseStart.getTime())) pauseMs += Math.max(0, now.getTime() - pauseStart.getTime());
+  }
+  const ms = Math.max(0, now.getTime() - login.getTime() - pauseMs);
+  return Math.round((ms / 3600000) * 100) / 100;
+}
+
+interface OvertimeComputation {
+  standardHours: number;
+  actualHours: number;
+  overtimeHours: number;
+  hasManualOvertime: boolean;
+  windowStart: string;
+  windowEnd: string;
+}
+
+/**
+ * Single source of truth for overtime:
+ *   overtime = max(0, actual worked hours - standard hours + manual adjustments)
+ * Standard hours are prorated to the elapsed days: a past month uses the whole
+ * month, the current month stops at `asOfDate`, and a future month has none.
+ * A manual HR overtime edit replaces that day's automatic (working_hours - 8)
+ * contribution instead of being layered on top of it.
+ */
+async function computeOvertimeForWindow(userId: string, requestedStart: string, requestedEnd: string, asOfDate: string): Promise<OvertimeComputation> {
+  const empty: OvertimeComputation = { standardHours: 0, actualHours: 0, overtimeHours: 0, hasManualOvertime: false, windowStart: requestedStart, windowEnd: requestedStart };
+
+  const to = requestedEnd < asOfDate ? requestedEnd : asOfDate;
+  let from = requestedStart;
+  if (from > to) return empty;
+
+  // Never count standard time before the employee actually joined.
+  const user = await db.prepare('SELECT joining_date FROM users WHERE id = ?').get(userId) as any;
+  const joined = user?.joining_date ? dateOnly(user.joining_date) : null;
+  if (joined && joined > from) from = joined;
+  if (from > to) return { ...empty, windowStart: from, windowEnd: to };
+
+  const holidayDates = await applicableHolidayDates(userId, from, to);
+  const workedDates = await workedDatesInRange(userId, from, to);
+  const leaveHours = await approvedLeaveHours(userId, from, to, holidayDates, workedDates);
+  const workingDays = countWorkingDays(from, to, holidayDates);
+  const standardHours = Math.max(0, Math.round((workingDays * 8 - leaveHours) * 100) / 100);
+
+  const agg = await db.prepare(
+    'SELECT COALESCE(SUM(working_hours), 0) AS hours FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL'
+  ).get(userId, from, to) as any;
+  let actualHours = Number(agg?.hours ?? 0) || 0;
+  // The current day is a live running total, not a completed one. Only the real
+  // business "today" has live time; a fixed asOfDate is a completed snapshot.
+  if (to === asOfDate && asOfDate === getISTDate()) actualHours += await liveOpenHours(userId, asOfDate);
+  actualHours = Math.round(actualHours * 100) / 100;
+
+  const manualRows = await db.prepare(
+    'SELECT working_hours, overtime_hours FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND overtime_manual = 1'
+  ).all(userId, from, to) as any[];
+  let manualAdjustment = 0;
+  for (const r of manualRows) {
+    const auto = Math.max(0, (Number(r.working_hours ?? 0) || 0) - 8);
+    manualAdjustment += (Number(r.overtime_hours ?? 0) || 0) - auto;
+  }
+  manualAdjustment = Math.round(manualAdjustment * 100) / 100;
+
+  const overtimeHours = Math.max(0, Math.round((actualHours - standardHours + manualAdjustment) * 100) / 100);
+  return { standardHours, actualHours, overtimeHours, hasManualOvertime: manualRows.length > 0, windowStart: from, windowEnd: to };
+}
+
+/** Approved, non-cancelled half-day leave covering `date`. */
+async function hasApprovedHalfDayLeave(userId: string, date: string): Promise<boolean> {
+  const rows = await db.prepare(
+    "SELECT cancelled_dates FROM leaves WHERE user_id = ? AND status = 'approved' AND duration = 'half_day' AND start_date <= ? AND end_date >= ?"
+  ).all(userId, date, date) as any[];
+  return rows.some((r: any) => !parseJsonArray(r.cancelled_dates).includes(date));
 }
 
 export async function getAttendanceEvents(attendanceId: string): Promise<any[]> {
@@ -217,8 +376,14 @@ export class AttendanceService {
     if (existing) {
       if (existing.logout_time) throw new AppError(409, 'Already checked out today');
       if (existing.status === 'holiday') throw new AppError(403, 'Cannot check in on a holiday');
-      if (existing.status === 'leave') throw new AppError(403, 'Cannot check in — approved leave for today');
-      if (existing.status === 'absent') {
+      if (existing.status === 'leave') {
+        // Half-day leave only covers half the day, so the employee may still
+        // check in for the other half. Full-day leave blocks check-in.
+        if (!(await hasApprovedHalfDayLeave(userId, today))) {
+          throw new AppError(403, 'Cannot check in — approved leave for today');
+        }
+      }
+      if (existing.status === 'absent' || existing.status === 'leave') {
         if (hasLocation) {
           await db.prepare("UPDATE attendance SET status = 'present', login_time = ?, notes = ?, latitude = ?, longitude = ?, location_accuracy = ?, location_captured_at = ?, updated_at = ? WHERE id = ?")
             .run(now, input.notes ?? null, input.latitude, input.longitude, input.accuracy ?? null, input.locationCapturedAt ?? now, now, existing.id);
@@ -643,7 +808,7 @@ export class AttendanceService {
 
     const base = `
       SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time,
-             a.working_hours, a.overtime_hours, a.pause_start_time, a.pause_end_time,
+             a.working_hours, a.overtime_hours, a.overtime_manual, a.pause_start_time, a.pause_end_time,
              a.pause_minutes, a.latitude, a.longitude, a.location_accuracy,
              a.location_captured_at, a.notes, a.created_at, a.updated_at,
              COALESCE((SELECT SUM(xw.hours) FROM attendance_extra_work xw
@@ -652,7 +817,7 @@ export class AttendanceService {
       UNION ALL
       SELECT CONCAT('xw-', xw.user_id, '-', DATE_FORMAT(xw.date, '%Y-%m-%d')) AS id,
              xw.user_id, xw.date, NULL, NULL, NULL,
-             NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL, NULL,
              NULL, NULL, NULL, NULL,
              NULL, NULL, NULL, NULL,
              SUM(xw.hours) AS extra_work_hours
@@ -666,7 +831,10 @@ export class AttendanceService {
 
   static async getTodayStatus(userId: string) {
     const today = getISTDate();
-    return await db.prepare('SELECT id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, pause_start_time, pause_end_time, pause_minutes, latitude, longitude, location_accuracy, location_captured_at, notes, created_at, updated_at FROM attendance WHERE user_id = ? AND date = ?').get(userId, today) ?? null;
+    const record = await db.prepare('SELECT id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, overtime_manual, pause_start_time, pause_end_time, pause_minutes, latitude, longitude, location_accuracy, location_captured_at, notes, created_at, updated_at FROM attendance WHERE user_id = ? AND date = ?').get(userId, today) as any;
+    if (!record) return null;
+    const halfDayLeave = await hasApprovedHalfDayLeave(userId, today);
+    return { ...record, halfDayLeave, canCheckInOnLeave: record.status === 'leave' && halfDayLeave };
   }
 
   static async getTodayAll() {
@@ -674,7 +842,7 @@ export class AttendanceService {
     const rows = await db.prepare(`
       SELECT u.id, u.first_name, u.last_name, u.employee_id, u.role,
              a.id AS attendance_id, a.date, a.notes,
-             a.status as today_status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.pause_minutes, a.pause_start_time, a.pause_end_time,
+             a.status as today_status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.overtime_manual, a.pause_minutes, a.pause_start_time, a.pause_end_time,
              a.latitude, a.longitude, a.location_accuracy, a.location_captured_at
       FROM users u
       LEFT JOIN attendance a ON a.user_id = u.id AND a.date = ?
@@ -702,12 +870,12 @@ export class AttendanceService {
       ? 'a2.user_id = xw.user_id AND a2.date = xw.date'
       : "a2.user_id = xw.user_id AND a2.date = xw.date AND a2.status != 'holiday'";
     const records = await db.prepare(`
-      SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.pause_start_time, a.pause_end_time, a.pause_minutes, a.latitude, a.longitude, a.location_accuracy, a.location_captured_at, a.notes, a.created_at, a.updated_at,
+      SELECT a.id, a.user_id, a.date, a.status, a.login_time, a.logout_time, a.working_hours, a.overtime_hours, a.overtime_manual, a.pause_start_time, a.pause_end_time, a.pause_minutes, a.latitude, a.longitude, a.location_accuracy, a.location_captured_at, a.notes, a.created_at, a.updated_at,
              COALESCE((SELECT SUM(xw.hours) FROM attendance_extra_work xw WHERE xw.user_id = a.user_id AND xw.date = a.date AND xw.accepted = 1), 0) AS extra_work_hours
       FROM attendance a WHERE a.user_id = ? AND a.date >= ? AND a.date <= ? ${holidayClause}
       UNION ALL
       SELECT CONCAT('xw-', xw.user_id, '-', DATE_FORMAT(xw.date, '%Y-%m-%d')) AS id, xw.user_id, xw.date,
-             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
              SUM(xw.hours) AS extra_work_hours
       FROM attendance_extra_work xw
       WHERE xw.user_id = ? AND xw.date >= ? AND xw.date <= ? AND xw.accepted = 1
@@ -716,11 +884,14 @@ export class AttendanceService {
       ORDER BY date DESC
     `).all(userId, start, end, userId, start, end);
 
-    const agg = await db.prepare(`SELECT
-      COALESCE(SUM(working_hours), 0) as total_working_hours,
-      COALESCE(SUM(overtime_hours), 0) as total_overtime_hours,
-      COALESCE(SUM(pause_minutes), 0) as total_pause_minutes
-      FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL`).get(userId, start, end) as any;
+    const isMonthView = !startDate && !endDate;
+    const overtime = isMonthView
+      ? await AttendanceService.calculateMonthlyOvertime(userId, year, month)
+      : await computeOvertimeForWindow(userId, start, end, getISTDate());
+
+    const pauseRow = await db.prepare(
+      'SELECT COALESCE(SUM(pause_minutes), 0) as total FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL'
+    ).get(userId, start, end) as any;
 
     const extraWorkRow = await db.prepare('SELECT COALESCE(SUM(hours), 0) as total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ? AND accepted = 1').get(userId, start, end) as any;
 
@@ -728,11 +899,13 @@ export class AttendanceService {
       year, month,
       records,
       summary: normalizeAttendanceSummary((records as any[]).reduce((acc: Record<string, number>, r: any) => { if (r.status) acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {} as Record<string, number>)),
-      totalWorkingHours: agg.total_working_hours,
-      totalOvertimeHours: agg.total_overtime_hours,
-      overtimeDays: Math.floor(agg.total_overtime_hours / 8),
-      totalPauseMinutes: agg.total_pause_minutes,
+      totalWorkingHours: overtime.actualHours,
+      totalOvertimeHours: overtime.overtimeHours,
+      standardHours: overtime.standardHours,
+      overtimeDays: Math.floor(overtime.overtimeHours / 8),
+      totalPauseMinutes: Number(pauseRow?.total ?? 0),
       totalExtraWorkHours: Number(extraWorkRow?.total ?? 0),
+      hasManualOvertime: overtime.hasManualOvertime,
     };
   }
 
@@ -801,6 +974,7 @@ export class AttendanceService {
 
     // Auto-calculate hours/pause from the edited times when the caller did not supply the
     // computed fields explicitly. Overtime uses the same 8-hour (480 min) workday threshold as check-out.
+    let autoOvertimeComputed = false;
     if (isAdmin && (input.loginTime !== undefined || input.logoutTime !== undefined || input.pauseStartTime !== undefined || input.pauseEndTime !== undefined)) {
       const eff = (key: string, dbVal: any) => {
         if (input[key] !== undefined && String(input[key]).trim() !== '') {
@@ -827,6 +1001,7 @@ export class AttendanceService {
         (input as any).workingHours = Math.round((workMinutes / 60) * 100) / 100;
         if (input.overtimeHours === undefined) {
           (input as any).overtimeHours = Math.max(0, Math.round((raw - pause - 480) / 60 * 100) / 100);
+          autoOvertimeComputed = true;
         }
         if (sessionPause !== null && input.pauseMinutes === undefined) {
           (input as any).pauseMinutes = pauseMinutes;
@@ -849,6 +1024,15 @@ export class AttendanceService {
     if (input.overtimeHours !== undefined && !adminOnly) {
       if (input.overtimeHours < 0 || input.overtimeHours > 24) throw new AppError(400, 'Overtime hours must be between 0 and 24');
       sets.push('overtime_hours = ?'); params.push(input.overtimeHours);
+    }
+    // A manual HR overtime value is authoritative for that day; an automatic
+    // time-based recompute clears the override so the day returns to auto.
+    if (input.overtimeManual !== undefined && !adminOnly) {
+      sets.push('overtime_manual = ?'); params.push(input.overtimeManual ? 1 : 0);
+    } else if (autoOvertimeComputed) {
+      sets.push('overtime_manual = 0');
+    } else if (input.overtimeHours !== undefined && !adminOnly) {
+      sets.push('overtime_manual = 1');
     }
     if (input.pauseStartTime !== undefined && !adminOnly) { sets.push('pause_start_time = ?'); params.push(input.pauseStartTime); }
     if (input.pauseEndTime !== undefined && !adminOnly) { sets.push('pause_end_time = ?'); params.push(input.pauseEndTime); }
@@ -879,89 +1063,55 @@ export class AttendanceService {
     const lastDay = new Date(year, month, 0).getDate();
     const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
-    // Keep the stored monthly overtime in sync with attendance. Previously the
-    // table was only written by the end-of-month cron, so the current month (and
-    // any month where the cron was missed) reported 0/stale standard + overtime
-    // values, and edits after the calculation were never reflected here.
-    await AttendanceService.calculateMonthlyOvertime(userId, year, month);
+    // Single source of truth: prorated standard, actual (including today's live
+    // time), manual adjustments and the resulting overtime. Also persists the
+    // monthly_overtime row so cron/all-users views agree.
+    const overtime = await AttendanceService.calculateMonthlyOvertime(userId, year, month);
 
     const statusRows = await db.prepare('SELECT status, count(*) as count FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? GROUP BY status').all(userId, start, end) as any[];
     const summary: Record<string, number> = {};
     for (const r of statusRows) summary[r.status] = r.count;
     const normalizedSummary = normalizeAttendanceSummary(summary);
 
-    const agg = await db.prepare(`SELECT
-      COALESCE(SUM(working_hours), 0) as total_working_hours,
-      COALESCE(SUM(overtime_hours), 0) as total_overtime_hours,
-      COALESCE(SUM(pause_minutes), 0) as total_pause_minutes
-      FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL`).get(userId, start, end) as any;
+    const pauseRow = await db.prepare(
+      'SELECT COALESCE(SUM(pause_minutes), 0) as total FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL'
+    ).get(userId, start, end) as any;
 
     // Extra work is separate from working/overtime hours and only counts once HR accepts it.
     const extraWorkRow = await db.prepare('SELECT COALESCE(SUM(hours), 0) as total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ? AND accepted = 1').get(userId, start, end) as any;
     const totalExtraWorkHours = Number(extraWorkRow?.total ?? 0);
 
-    const totalWorkingHours = agg.total_working_hours;
-    const totalPauseMinutes = agg.total_pause_minutes;
+    const totalWorkingHours = overtime.actualHours;
+    const standardHours = overtime.standardHours;
+    const totalOvertimeHours = overtime.overtimeHours;
+    const totalPauseMinutes = Number(pauseRow?.total ?? 0);
 
-    const overtimeRow = await db.prepare('SELECT standard_hours, actual_hours, overtime_hours FROM monthly_overtime WHERE user_id = ? AND year = ? AND month = ?').get(userId, year, month) as any;
-    const totalOvertimeHours = overtimeRow?.overtime_hours ?? 0;
-    const standardHours = overtimeRow?.standard_hours ?? 0;
-
-    return { year, month, summary: normalizedSummary, totalWorkingHours, totalOvertimeHours, standardHours, regularHours: totalWorkingHours - totalOvertimeHours, totalPauseMinutes, totalExtraWorkHours };
+    return {
+      year, month,
+      summary: normalizedSummary,
+      totalWorkingHours,
+      totalOvertimeHours,
+      standardHours,
+      regularHours: Math.max(0, Math.round((totalWorkingHours - totalOvertimeHours) * 100) / 100),
+      totalPauseMinutes,
+      totalExtraWorkHours,
+      hasManualOvertime: overtime.hasManualOvertime,
+    };
   }
 
-  static async calculateMonthlyOvertime(userId: string, year: number, month: number): Promise<void> {
+  static async calculateMonthlyOvertime(userId: string, year: number, month: number, asOfDate: string = getISTDate()): Promise<OvertimeComputation> {
     const start = `${year}-${String(month).padStart(2, '0')}-01`;
     const lastDay = new Date(year, month, 0).getDate();
     const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
-    const agg = await db.prepare(`SELECT
-      COALESCE(SUM(working_hours), 0) as total_working_hours
-      FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? AND logout_time IS NOT NULL`).get(userId, start, end) as any;
-    const actualHours = agg.total_working_hours;
-
-    const totalDays = lastDay;
-    let sundays = 0;
-    for (let d = 1; d <= totalDays; d++) {
-      const dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
-      if (dow === 0) sundays++;
-    }
-
-    const allHolidays = await db.prepare('SELECT id, date FROM holidays WHERE date >= ? AND date <= ?').all(start, end) as any[];
-    const holidayAssignees = await db.prepare(`
-      SELECT ha.holiday_id, ha.user_id
-      FROM holiday_assignees ha
-      JOIN holidays h ON h.id = ha.holiday_id
-      WHERE h.date >= ? AND h.date <= ?
-    `).all(start, end) as any[];
-    const assigneesByHoliday = new Map<string, string[]>();
-    for (const row of holidayAssignees) {
-      const list = assigneesByHoliday.get(row.holiday_id) ?? [];
-      list.push(row.user_id);
-      assigneesByHoliday.set(row.holiday_id, list);
-    }
-    let userHolidayCount = 0;
-    const applicableHolidayDates = new Set<string>();
-    for (const h of allHolidays) {
-      const dow = new Date(h.date + 'T00:00:00Z').getUTCDay();
-      if (dow === 0) continue;
-      const assignees = assigneesByHoliday.get(h.id) ?? [];
-      if (assignees.length === 0 || assignees.includes(userId)) {
-        userHolidayCount++;
-        applicableHolidayDates.add(String(h.date).slice(0, 10));
-      }
-    }
-    const workingDays = totalDays - sundays - userHolidayCount;
-    // Approved leave removes standard working time too (full day 8h, half day 4h);
-    // overtime is whatever exceeds the remaining standard allowance.
-    const leaveHours = await approvedLeaveHours(userId, start, end, applicableHolidayDates);
-    const standardHours = Math.max(0, workingDays * 8 - leaveHours);
-    const overtimeHours = Math.max(0, Math.round((actualHours - standardHours) * 100) / 100);
+    const overtime = await computeOvertimeForWindow(userId, start, end, asOfDate);
 
     const id = uuid();
     await db.prepare(
       "INSERT INTO monthly_overtime (id, user_id, year, month, standard_hours, actual_hours, overtime_hours, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) ON DUPLICATE KEY UPDATE standard_hours = VALUES(standard_hours), actual_hours = VALUES(actual_hours), overtime_hours = VALUES(overtime_hours), updated_at = NOW()"
-    ).run(id, userId, year, month, standardHours, actualHours, overtimeHours);
+    ).run(id, userId, year, month, overtime.standardHours, overtime.actualHours, overtime.overtimeHours);
+
+    return overtime;
   }
 
   static async getMonthlyOvertime(userId: string, year: number, month: number) {
@@ -970,14 +1120,30 @@ export class AttendanceService {
   }
 
   static async getMonthlyOvertimeAll(year: number, month: number) {
+    // Recalculate so the all-users report is never stale, and LEFT JOIN users so
+    // people without a stored row are still listed with zeros.
+    const users = await db.prepare("SELECT id FROM users WHERE status = 'active'").all() as any[];
+    for (const user of users) {
+      try {
+        await this.calculateMonthlyOvertime(user.id, year, month);
+      } catch (e: any) {
+        console.error(`[Attendance] Overtime calc failed for ${user.id}:`, e.message);
+      }
+    }
     return await db.prepare(`
-      SELECT mo.*, u.first_name, u.last_name, u.employee_id, d.name as department_name
-      FROM monthly_overtime mo
-      JOIN users u ON mo.user_id = u.id
+      SELECT u.id AS user_id, u.first_name, u.last_name, u.employee_id,
+             d.name AS department_name,
+             ? AS year, ? AS month,
+             COALESCE(mo.standard_hours, 0) AS standard_hours,
+             COALESCE(mo.actual_hours, 0) AS actual_hours,
+             COALESCE(mo.overtime_hours, 0) AS overtime_hours,
+             mo.id AS id, mo.updated_at AS updated_at
+      FROM users u
+      LEFT JOIN monthly_overtime mo ON mo.user_id = u.id AND mo.year = ? AND mo.month = ?
       LEFT JOIN departments d ON u.department_id = d.id
-      WHERE mo.year = ? AND mo.month = ?
+      WHERE u.status = 'active'
       ORDER BY u.first_name, u.last_name
-    `).all(year, month);
+    `).all(year, month, year, month);
   }
 
   static async recalculateAllOvertime(year: number, month: number): Promise<void> {

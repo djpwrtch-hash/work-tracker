@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS attendance (
   logout_time DATETIME,
   working_hours DECIMAL(5,2),
   overtime_hours DECIMAL(5,2) DEFAULT 0,
+  overtime_manual TINYINT(1) NOT NULL DEFAULT 0,
   pause_start_time DATETIME,
   pause_end_time DATETIME,
   pause_minutes DECIMAL(5,2) DEFAULT 0,

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { listenOnSocket } from '@/lib/socket';
 import { useEffect, useMemo } from 'react';
-import { dayTypeLabel, formatOvertimeHours, formatWorkedDuration } from '@/lib/utils';
+import { dayTypeLabel, formatOvertimeHours, formatWorkedDuration, liveWorkedHours, liveDailyOvertime } from '@/lib/utils';
 import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
 import InstrumentsWipBanner from '@/components/InstrumentsWipBanner';
 
@@ -167,7 +167,7 @@ function EmployeeDashboard({ loading, user }: { loading: boolean; user: any }) {
                   <>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-slate-400">Worked</span>
-                      <span className="text-sm text-white font-mono">{formatWorkedDuration(todayAtt.working_hours)}</span>
+                      <span className="text-sm text-white font-mono">{formatWorkedDuration(liveWorkedHours(todayAtt))}</span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-slate-400">Break</span>
@@ -175,7 +175,7 @@ function EmployeeDashboard({ loading, user }: { loading: boolean; user: any }) {
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-slate-400">Overtime</span>
-                      <span className={`text-sm font-mono font-medium ${todayAtt.overtime_hours > 0 ? 'text-amber-400' : 'text-slate-500'}`}>{formatOvertimeHours(todayAtt.overtime_hours)}</span>
+                      <span className={`text-sm font-mono font-medium ${liveDailyOvertime(todayAtt) > 0 ? 'text-amber-400' : 'text-slate-500'}`}>{formatOvertimeHours(liveDailyOvertime(todayAtt))}</span>
                     </div>
                   </>
                 )}

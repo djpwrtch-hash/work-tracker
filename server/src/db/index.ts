@@ -808,6 +808,13 @@ const migrations: Array<{ version: number; name: string; up: () => Promise<void>
     },
   },
   {
+    version: 43,
+    name: 'attendance-overtime-manual',
+    up: async () => {
+      await addColumnIfMissing('attendance', 'overtime_manual', 'overtime_manual TINYINT(1) NOT NULL DEFAULT 0');
+    },
+  },
+  {
     version: 41,
     name: 'team-project-completion',
     up: async () => {

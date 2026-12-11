@@ -447,7 +447,7 @@ export class LeavesService {
       if (status === 'approved') {
         const dates = await workingDates(leave.user_id, leave.start_date, leave.end_date);
         leaveYear = yearOf(leave.start_date);
-        extra = await computeRequestExtra(leave.user_id, leaveYear, dates.length);
+        extra = await computeRequestExtra(leave.user_id, leaveYear, leave.duration === 'half_day' ? 0.5 : dates.length);
       }
       await db.prepare("UPDATE leaves SET status = ?, review_comment = ?, reviewed_by_id = ?, reviewed_at = NOW(), leave_year = COALESCE(?, leave_year), extra = CASE WHEN ? = 'approved' THEN ? ELSE extra END, updated_at = NOW() WHERE id = ?")
         .run(status, comments ?? null, reviewedById, leaveYear, status, extra, id);

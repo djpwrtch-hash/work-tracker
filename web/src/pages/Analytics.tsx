@@ -202,7 +202,7 @@ export default function AnalyticsPage() {
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2"><TrendingUp className="h-4 w-4 text-amber-400" />Overtime by Department</h2>
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2"><TrendingUp className="h-4 w-4 text-amber-400" />Overtime by Department <span className="text-xs font-normal text-slate-500">(sum of daily OT)</span></h2>
               <div className="flex gap-1">
                 <button onClick={() => setLeaveYear(y => y - 1)} className="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-xs">&larr;</button>
                 <span className="px-2 py-1 text-xs text-slate-300">{leaveYear}</span>

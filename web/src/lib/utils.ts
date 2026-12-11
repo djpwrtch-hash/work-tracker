@@ -79,6 +79,42 @@ export function dayTypeLabel(status: string, workingHours?: number | null): stri
   }
 }
 
+/** Business-timezone calendar date for an instant, as YYYY-MM-DD. */
+function istDateOf(now: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: IST_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/**
+ * Worked hours for a record, live while the day is still open. Mirrors the
+ * server's elapsed-minus-breaks calculation so the UI never lags behind.
+ */
+export function liveWorkedHours(rec: any, now: Date = new Date()): number | null {
+  if (!rec || !rec.login_time) return rec?.working_hours ?? null;
+  if (rec.logout_time) return rec.working_hours;
+  if (rec.date && String(rec.date).slice(0, 10) !== istDateOf(now)) return rec?.working_hours ?? null;
+  const login = parseServerTime(rec.login_time);
+  if (!login) return rec?.working_hours ?? null;
+  let pauseMinutes = Number(rec.pause_minutes ?? 0) || 0;
+  if (rec.pause_start_time && !rec.pause_end_time) {
+    const pauseStart = parseServerTime(rec.pause_start_time);
+    if (pauseStart) pauseMinutes += Math.max(0, (now.getTime() - pauseStart.getTime()) / 60000);
+  }
+  const hours = (now.getTime() - login.getTime()) / 3600000 - pauseMinutes / 60;
+  return Math.max(0, Math.round(hours * 100) / 100);
+}
+
+/**
+ * Daily overtime for a record: stored value once checked out, otherwise the
+ * live `max(0, worked so far - 8h)`.
+ */
+export function liveDailyOvertime(rec: any, now: Date = new Date()): number {
+  if (!rec || !rec.login_time) return 0;
+  if (rec.logout_time) return Number(rec.overtime_hours ?? 0) || 0;
+  const worked = liveWorkedHours(rec, now);
+  if (worked === null) return Number(rec.overtime_hours ?? 0) || 0;
+  return Math.max(0, Math.round((worked - 8) * 100) / 100);
+}
+
 export function formatOvertimeHours(hours: number | null | undefined): string {
   if (hours === null || hours === undefined || hours <= 0) return '-';
   const totalMinutes = Math.round(hours * 60);

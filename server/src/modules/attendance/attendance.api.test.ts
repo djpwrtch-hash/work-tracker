@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { app, createUser, loginAs, authHeader } from '../../test/helpers.js';
 import db from '../../db/index.js';
 import { getISTNow, getISTDateFromISO, parseUTC, endOfBusinessDate } from '../../lib/time.js';
+import { AttendanceService } from './attendance.service.js';
 
 const LOC = {
   latitude: 20.2961,
@@ -761,5 +762,154 @@ describe('per-user location isolation', () => {
     const todayB = await request(app).get('/api/v1/attendance/today').set(authHeader(tokenB));
     expect(Number(todayA.body.latitude)).toBeCloseTo(15.5555, 4);
     expect(Number(todayB.body.latitude)).toBeCloseTo(30.3333, 4);
+  });
+});
+
+describe('monthly overtime engine', () => {
+  const insertCompleted = async (userId: string, date: string, hours: number, overtime = Math.max(0, hours - 8), manual = 0) => {
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, overtime_manual, pause_minutes) VALUES (?, ?, ?, 'work_end', ?, ?, ?, ?, ?, 0)"
+    ).run(randomUUID(), userId, date, `${date} 09:00:00`, `${date} 19:00:00`, hours, overtime, manual);
+  };
+
+  const insertLeave = async (userId: string, date: string, duration: 'full_day' | 'half_day') => {
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration) VALUES (?, ?, 'casual', 'approved', ?, ?, ?)"
+    ).run(randomUUID(), userId, date, date, duration);
+  };
+
+  it('prorates the current month through the as-of date and uses the full month afterwards', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    await insertCompleted(emp.id, '2025-04-01', 10);
+    await insertCompleted(emp.id, '2025-04-02', 9);
+    await insertCompleted(emp.id, '2025-04-03', 8);
+
+    // Through 3 April 2025: 3 working days = 24h standard, 27h worked → 3h OT.
+    const early = await AttendanceService.calculateMonthlyOvertime(emp.id, 2025, 4, '2025-04-03');
+    expect(early.standardHours).toBe(24);
+    expect(early.actualHours).toBe(27);
+    expect(early.overtimeHours).toBe(3);
+
+    // Whole April 2025: 26 non-Sunday days = 208h standard, so the same work is not OT.
+    const full = await AttendanceService.calculateMonthlyOvertime(emp.id, 2025, 4, '2025-05-01');
+    expect(full.standardHours).toBe(208);
+    expect(full.overtimeHours).toBe(0);
+  });
+
+  it('returns zero for a month that has not started yet', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const future = await AttendanceService.calculateMonthlyOvertime(emp.id, 2026, 1, '2025-12-31');
+    expect(future.standardHours).toBe(0);
+    expect(future.actualHours).toBe(0);
+    expect(future.overtimeHours).toBe(0);
+  });
+
+  it('does not deduct a full-day leave on a date that was actually worked, but still deducts a half day', async () => {
+    const worked = await createUser({ role: 'employee', password: 'Password123!' });
+    const idle = await createUser({ role: 'employee', password: 'Password123!' });
+    await insertCompleted(worked.id, '2025-04-01', 8);
+    await insertLeave(worked.id, '2025-04-01', 'full_day');
+    await insertLeave(idle.id, '2025-04-01', 'full_day');
+
+    const workedSummary = await AttendanceService.calculateMonthlyOvertime(worked.id, 2025, 4, '2025-05-01');
+    const idleSummary = await AttendanceService.calculateMonthlyOvertime(idle.id, 2025, 4, '2025-05-01');
+    expect(workedSummary.standardHours).toBe(208);
+    expect(idleSummary.standardHours).toBe(200);
+
+    // A half day still removes 4h even when the employee worked that date.
+    await insertLeave(worked.id, '2025-04-02', 'half_day');
+    const withHalf = await AttendanceService.calculateMonthlyOvertime(worked.id, 2025, 4, '2025-05-01');
+    expect(withHalf.standardHours).toBe(204);
+  });
+
+  it('lets a manual overtime value replace that day\'s automatic overtime', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    await insertCompleted(emp.id, '2025-04-01', 10); // auto OT 2
+    await insertCompleted(emp.id, '2025-04-02', 8);
+
+    const before = await AttendanceService.calculateMonthlyOvertime(emp.id, 2025, 4, '2025-04-02');
+    expect(before.standardHours).toBe(16);
+    expect(before.actualHours).toBe(18);
+    expect(before.overtimeHours).toBe(2);
+
+    await db.prepare(
+      "UPDATE attendance SET overtime_hours = 5, overtime_manual = 1 WHERE user_id = ? AND date = '2025-04-01'"
+    ).run(emp.id);
+    const after = await AttendanceService.calculateMonthlyOvertime(emp.id, 2025, 4, '2025-04-02');
+    // 18 actual − 16 standard + (5 manual − 2 auto) = 5.
+    expect(after.overtimeHours).toBe(5);
+    expect(after.hasManualOvertime).toBe(true);
+  });
+
+  it('returns the same overtime in the history panel as the monthly summary', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const { token: dirToken } = await loginAs(dir.email, 'Password123!');
+    await insertCompleted(emp.id, '2025-04-01', 10);
+    await insertCompleted(emp.id, '2025-04-02', 9);
+    await insertCompleted(emp.id, '2025-04-03', 8);
+
+    const history = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=4`).set(authHeader(dirToken));
+    expect(history.status).toBe(200);
+    const monthly = await request(app).get('/api/v1/attendance/monthly?year=2025&month=4&userId=' + emp.id).set(authHeader(dirToken));
+    expect(monthly.status).toBe(200);
+    expect(Number(history.body.totalOvertimeHours)).toBeCloseTo(Number(monthly.body.totalOvertimeHours), 2);
+    expect(Number(history.body.standardHours)).toBeCloseTo(Number(monthly.body.standardHours), 2);
+  });
+
+  it('lists users without a stored monthly row with zero overtime in the all-users report', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const { token: dirToken } = await loginAs(dir.email, 'Password123!');
+
+    const res = await request(app).get('/api/v1/attendance/overtime/2025/3').set(authHeader(dirToken));
+    expect(res.status).toBe(200);
+    const row = (res.body ?? []).find((r: any) => r.user_id === emp.id);
+    expect(row).toBeDefined();
+    expect(Number(row.overtime_hours)).toBe(0);
+  });
+});
+
+describe('half-day leave check-in', () => {
+  const today = getISTNow().toISOString().split('T')[0]!;
+
+  const seedLeave = async (userId: string, duration: 'full_day' | 'half_day') => {
+    await db.prepare(
+      "INSERT INTO leaves (id, user_id, type, status, start_date, end_date, duration) VALUES (?, ?, 'casual', 'approved', ?, ?, ?)"
+    ).run(randomUUID(), userId, today, today, duration);
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, notes) VALUES (?, ?, ?, 'leave', 'leave')"
+    ).run(randomUUID(), userId, today);
+  };
+
+  it('allows check-in on a half-day leave and keeps the leave record', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    await seedLeave(emp.id, 'half_day');
+
+    const status = await request(app).get('/api/v1/attendance/today').set(authHeader(token));
+    expect(status.body.canCheckInOnLeave).toBe(true);
+    expect(status.body.halfDayLeave).toBe(true);
+
+    const res = await request(app).post('/api/v1/attendance/check-in').set(authHeader(token)).send({ status: 'present' });
+    expect(res.status).toBe(201);
+    expect(res.body.status).toBe('present');
+    expect(res.body.login_time).not.toBeNull();
+
+    const leave = await db.prepare("SELECT status, duration FROM leaves WHERE user_id = ?").get(emp.id) as any;
+    expect(leave.status).toBe('approved');
+    expect(leave.duration).toBe('half_day');
+  });
+
+  it('still blocks check-in on a full-day leave', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    await seedLeave(emp.id, 'full_day');
+
+    const status = await request(app).get('/api/v1/attendance/today').set(authHeader(token));
+    expect(status.body.canCheckInOnLeave).toBe(false);
+
+    const res = await request(app).post('/api/v1/attendance/check-in').set(authHeader(token)).send({ status: 'present' });
+    expect(res.status).toBe(403);
   });
 });

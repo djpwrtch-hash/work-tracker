@@ -6,7 +6,7 @@ import { api, getApiError } from '@/lib/api';
 import { listenOnSocket } from '@/lib/socket';
 import { captureLocation, getLocationErrorMessage, checkPermissionState } from '@/lib/location';
 import { useNow } from '@/lib/useNow';
-import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE, monthRange, canEditAttendanceRecord } from '@/lib/utils';
+import { formatDate, statusColor, dayTypeLabel, DAY_HOURS, parseServerTime, formatISTTime, IST_TIMEZONE, monthRange, canEditAttendanceRecord, liveDailyOvertime } from '@/lib/utils';
 import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from 'react';
 import { LogIn, LogOut, Play, Loader2, Clock, Coffee, Download, History, Trash2, ChevronDown, ChevronRight, Pencil, MapPin } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
@@ -217,7 +217,7 @@ export default function AttendancePage() {
     { id: 'pause_end_time', label: 'Pause End' },
     { id: 'pause_minutes', label: 'Break (min)' },
     { id: 'working_hours', label: 'Working Hours' },
-    { id: 'overtime_hours', label: 'Overtime Hours' },
+    { id: 'overtime_hours', label: 'Daily OT (over 8h)' },
     { id: 'latitude', label: 'Latitude' },
     { id: 'longitude', label: 'Longitude' },
   ];
@@ -424,7 +424,11 @@ export default function AttendancePage() {
   };
 
   const startEdit = (r: any) => {
-    manualHoursRef.current = { workingHours: false, overtimeHours: false, pauseMinutes: false };
+    manualHoursRef.current = {
+      workingHours: false,
+      overtimeHours: Number(r.overtime_manual ?? 0) === 1,
+      pauseMinutes: false,
+    };
     setEditRecord(r);
     setEditForm({
       status: String(r.status ?? 'present'),
@@ -452,6 +456,7 @@ export default function AttendancePage() {
         pauseEndTime: toUtc(editForm.pauseEndTime),
         workingHours: editForm.workingHours !== '' ? Number(editForm.workingHours) : undefined,
         overtimeHours: editForm.overtimeHours !== '' ? Number(editForm.overtimeHours) : undefined,
+        overtimeManual: manualHoursRef.current.overtimeHours,
         pauseMinutes: editForm.pauseMinutes !== '' ? Number(editForm.pauseMinutes) : undefined,
         notes: editForm.notes.trim() === '' ? null : editForm.notes.trim(),
       };
@@ -609,6 +614,8 @@ export default function AttendancePage() {
   const { data: monthly } = useQuery({
     queryKey: ['monthlySummary', monthYear],
     queryFn: async () => (await api.get('/attendance/monthly', { params: monthYear })).data,
+    // Current-month totals include today's live hours, so keep the card fresh.
+    refetchInterval: 60_000,
     enabled: !loading && !!user,
   });
   // "Today Worktime" is a live figure: it makes no sense on a past month's summary.
@@ -642,7 +649,7 @@ export default function AttendancePage() {
       { header: 'Logout', key: 'logout', render: (r: any) => <span className="font-mono text-slate-300">{formatExactTime(r.logout_time)}</span> },
       { header: 'Break', key: 'break', render: (r: any) => <span className="font-mono text-slate-300">{r.pause_minutes ? formatMinutes(r.pause_minutes) : '-'}</span> },
       { header: 'Duration', key: 'duration', render: (r: any) => <span className="font-mono text-slate-300">{formatDuration(getDisplayWorkingHours(r, now))}</span> },
-      { header: 'Overtime', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(r.overtime_hours)}</span> },
+      { header: 'Daily OT (over 8h)', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(liveDailyOvertime(r, now))}</span> },
       { header: 'Extra Work', key: 'extraWork', render: (r: any) => { const h = extraHoursFor(r); return <span className="font-mono text-violet-300">{h > 0 ? formatOvertime(h) : '-'}</span>; } },
       { header: 'Location', key: 'location', render: (r: any) => <LocationCell latitude={r.latitude} longitude={r.longitude} /> },
     );
@@ -665,7 +672,7 @@ export default function AttendancePage() {
     { header: 'Pause Start', key: 'pauseStart', render: (r: any) => <span className="font-mono text-slate-300">{r.pause_start_time ? formatExactTime(r.pause_start_time) : '-'}</span> },
     { header: 'Pause End', key: 'pauseEnd', render: (r: any) => <span className="font-mono text-slate-300">{r.pause_end_time ? formatExactTime(r.pause_end_time) : '-'}</span> },
     { header: 'Duration', key: 'duration', render: (r: any) => <span className="font-mono text-slate-300">{formatDuration(getDisplayWorkingHours(r, now))}</span> },
-    { header: 'Overtime', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(r.overtime_hours)}</span> },
+    { header: 'Daily OT (over 8h)', key: 'overtime', render: (r: any) => <span className="font-mono text-slate-300">{formatOvertime(liveDailyOvertime(r, now))}</span> },
     { header: 'Extra Work', key: 'extraWork', render: (r: any) => { const h = extraHoursFor(r); return <span className="font-mono text-violet-300">{h > 0 ? formatOvertime(h) : '-'}</span>; } },
     { header: 'Location', key: 'location', render: (r: any) => <LocationCell latitude={r.latitude} longitude={r.longitude} /> },
   ], [now, extraHoursFor]);
@@ -1172,8 +1179,8 @@ export default function AttendancePage() {
                 <p className="text-sm text-white mt-1 font-mono">{today.pause_minutes ? formatMinutes(today.pause_minutes) : '-'}</p>
               </div>
 <div>
-                <p className="text-xs text-slate-400">Overtime</p>
-                <p className="text-sm text-white mt-1">{formatOvertime(today.overtime_hours)}</p>
+                <p className="text-xs text-slate-400">Daily OT (over 8h)</p>
+                <p className="text-sm text-white mt-1">{formatOvertime(liveDailyOvertime(today, now))}</p>
               </div>
               <div>
                 <p className="text-xs text-slate-400">Location</p>
@@ -1232,7 +1239,10 @@ export default function AttendancePage() {
               )}
               {!today.logout_time && ['leave', 'holiday', 'absent'].includes(today.status) && (
                 <span className="inline-flex items-center gap-2 rounded-xl bg-slate-700/50 border border-slate-600/30 text-slate-400 px-4 py-2 text-sm font-medium">
-                  <LogIn className="h-4 w-4" />Check in to override
+                  <LogIn className="h-4 w-4" />
+                  {today.status === 'leave'
+                    ? (today.canCheckInOnLeave ? 'Half-day leave — check in for the other half' : 'Full-day leave')
+                    : 'Check in to override'}
                 </span>
               )}
             </div>
@@ -1298,11 +1308,15 @@ export default function AttendancePage() {
           </div>
         )}
 
-        {!todayLoading && correctionRequest && !correctionRequest.staleRecord && correctionRequest.status !== 'pending' && (!today || (!today.logout_time && ['leave', 'holiday', 'absent'].includes(today.status))) && (
+        {!todayLoading && correctionRequest && !correctionRequest.staleRecord && correctionRequest.status !== 'pending' && (!today || (!today.logout_time && (
+          ['holiday', 'absent'].includes(today.status) ||
+          (today.status === 'leave' && today.canCheckInOnLeave)
+        ))) && (
           <div>
             <button onClick={handleCheckIn} disabled={checkIn.isPending}
               className="flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50">
-              {checkIn.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}Check In
+              {checkIn.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
+              {today?.status === 'leave' && today?.canCheckInOnLeave ? 'Check in for the other half' : 'Check In'}
             </button>
             {locationError && (
               <div className="mt-2 text-xs text-amber-400/80 space-y-1">
@@ -1436,11 +1450,11 @@ export default function AttendancePage() {
                 </div>
               )}
               <div className="bg-slate-800 rounded-xl p-3">
-                <p className="text-xs text-slate-400">Standard Hours</p>
+                <p className="text-xs text-slate-400">Standard Hours{isCurrentMonth ? ' (through today)' : ''}</p>
                 <p className="text-lg font-bold text-slate-300 mt-1">{formatHoursDays(monthly.standardHours ?? 0)}</p>
               </div>
               <div className="bg-slate-800 rounded-xl p-3">
-                <p className="text-xs text-slate-400">Overtime</p>
+                <p className="text-xs text-slate-400">Overtime{monthly.hasManualOvertime ? ' (incl. manual)' : ''}</p>
                 <p className="text-lg font-bold text-amber-400 mt-1">{formatOvertime(monthly.totalOvertimeHours)}</p>
               </div>
               <div className="bg-slate-800 rounded-xl p-3">
@@ -1457,6 +1471,7 @@ export default function AttendancePage() {
               </div>
             </div>
             {/* Extra work is its own section: accepted hours only, never added to working time/overtime. */}
+            <p className="mt-3 text-[11px] text-slate-500">Monthly overtime = max(0, Total Working Time − Standard Hours), with manual overtime edits replacing that day's automatic value.</p>
             <div className="mt-4 rounded-xl border border-violet-500/30 bg-violet-500/5 p-4 flex items-center justify-between gap-4">
               <div>
                 <p className="text-xs uppercase tracking-wide text-violet-300/80">Extra Work — This Month</p>
@@ -1583,15 +1598,30 @@ export default function AttendancePage() {
                 <input type="time" value={editForm.pauseEndTime} onChange={(e) => updateEditForm({ pauseEndTime: e.target.value }, 'pause')} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
               </div>
               <div>
-                <label className="block text-sm text-slate-300 mb-1">Overtime Hours <span className="text-slate-500 font-normal">(auto)</span></label>
+                <label className="block text-sm text-slate-300 mb-1">Overtime Hours <span className="text-slate-500 font-normal">({manualHoursRef.current.overtimeHours ? 'manual' : 'auto'})</span></label>
                 <input type="number" min="0" max="24" step="0.25" value={editForm.overtimeHours} onChange={(e) => { manualHoursRef.current.overtimeHours = true; setEditForm({ ...editForm, overtimeHours: e.target.value }); }} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" placeholder="e.g. 1.5" />
+                {manualHoursRef.current.overtimeHours && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualHoursRef.current.overtimeHours = false;
+                      setEditForm((prev) => {
+                        const re = computeHoursFromTimes(prev);
+                        return re.overtimeHours !== null ? { ...prev, overtimeHours: String(re.overtimeHours) } : prev;
+                      });
+                    }}
+                    className="mt-1 text-[11px] text-blue-400 hover:text-blue-300"
+                  >
+                    Reset to auto
+                  </button>
+                )}
               </div>
               <div>
                 <label className="block text-sm text-slate-300 mb-1">Pause Minutes <span className="text-slate-500 font-normal">(auto)</span></label>
                 <input type="number" min="0" max="480" step="1" value={editForm.pauseMinutes} onChange={(e) => { manualHoursRef.current.pauseMinutes = true; setEditForm({ ...editForm, pauseMinutes: e.target.value }); }} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" placeholder="e.g. 30" />
               </div>
             </div>
-            <p className="text-[10px] text-slate-500 -mt-1">Times auto-calculate Working Hours, Overtime (8h workday) and Pause Minutes. Edit any field to override — it stays manual until reset on reopen.</p>
+            <p className="text-[10px] text-slate-500 -mt-1">Times auto-calculate Working Hours, Overtime (8h workday) and Pause Minutes. Edit any field to override — overtime stays manual until you reset it to auto.</p>
             <div>
               <label className="block text-sm text-slate-300 mb-1">Notes</label>
               <textarea value={editForm.notes} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} rows={2} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" placeholder="Optional notes" />
@@ -1642,7 +1672,7 @@ export default function AttendancePage() {
             {historyData && (
               <>
                 {/* Summary Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
                   <div className="bg-slate-800 rounded-xl p-3">
                     <p className="text-xs text-slate-400">Present</p>
                     <p className="text-lg font-bold text-white mt-1">{historyData.summary?.present ?? 0}</p>
@@ -1660,7 +1690,11 @@ export default function AttendancePage() {
                     <p className="text-lg font-bold text-white mt-1">{formatDuration(historyData.totalWorkingHours)}</p>
                   </div>
                   <div className="bg-slate-800 rounded-xl p-3">
-                    <p className="text-xs text-slate-400">Overtime</p>
+                    <p className="text-xs text-slate-400">Standard Hours</p>
+                    <p className="text-lg font-bold text-slate-300 mt-1">{formatDuration(historyData.standardHours ?? 0)}</p>
+                  </div>
+                  <div className="bg-slate-800 rounded-xl p-3">
+                    <p className="text-xs text-slate-400">Overtime{historyData.hasManualOvertime ? ' (incl. manual)' : ''}</p>
                     <p className="text-lg font-bold text-amber-400 mt-1">{formatOvertime(historyData.totalOvertimeHours)}</p>
                   </div>
                   <div className="bg-slate-800 rounded-xl p-3">
