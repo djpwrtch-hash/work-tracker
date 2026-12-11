@@ -654,7 +654,17 @@ export class AnalyticsService {
     }
 
     let sumTaskHours = 0;
-    for (const teamTasks of byTeam.values()) {
+    // Project completion is authoritative for the project end (same rule the
+    // Team dashboard uses): completed project -> its completion time, otherwise
+    // the project is still running -> now.
+    const projectRows = await db.prepare('SELECT team_name, completed_at FROM team_projects').all() as any[];
+    const projectCompletedAt = new Map<string, Date>();
+    for (const row of projectRows) {
+      const completedAt = safeDate(row.completed_at);
+      if (completedAt) projectCompletedAt.set(String(row.team_name), completedAt);
+    }
+
+    for (const [teamKey, teamTasks] of byTeam.entries()) {
       const taskStarts = teamTasks.map((task) => {
         const candidates = [
           taskStartByTaskId.get(task.id) ?? null,
@@ -669,16 +679,9 @@ export class AnalyticsService {
       const starts = taskStarts.filter((date): date is Date => !!date);
       if (starts.length === 0) continue;
       const firstStartedAt = starts.reduce((min, date) => (date.getTime() < min.getTime() ? date : min), starts[0]!);
-      const hasInProgress = teamTasks.some((task) => task.status === 'in_progress');
-      const completions = teamTasks
-        .filter((task) => task.status === 'completed')
-        .map((task) => safeDate(task.completed_at))
-        .filter((date): date is Date => !!date);
-      const projectEnd = hasInProgress
-        ? at
-        : completions.length > 0
-          ? new Date(Math.max(...completions.map((date) => date.getTime())))
-          : at;
+      // Project completion is authoritative; a still-active project ends at `at`
+      // (the same "now" the Team dashboard uses).
+      const projectEnd = projectCompletedAt.get(teamKey) ?? at;
       sumTaskHours += Math.max(0, (projectEnd.getTime() - firstStartedAt.getTime()) / 3_600_000);
     }
 

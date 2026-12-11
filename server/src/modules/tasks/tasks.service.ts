@@ -283,11 +283,20 @@ export class TasksService {
         }
         sets.push('status = ?'); params.push(input.status);
         if (input.status === 'in_progress' && !existing.started_at) sets.push("started_at = NOW()");
+        if (input.status === 'on_hold' && current !== 'on_hold' && existing.started_at) {
+          // Freeze the accumulated time when work is paused, so days spent on
+          // hold never count towards the task's actual hours. Only a real
+          // in-progress run has a start time to measure (a repeated on_hold
+          // update must not add the idle time again).
+          sets.push(`actual_hours = GREATEST(0, ROUND((COALESCE(actual_hours, 0) * 3600 + TIMESTAMPDIFF(SECOND, started_at, NOW())) / 3600.0, 2))`);
+          sets.push('started_at = NULL');
+        }
         if (input.status === 'completed' && current !== 'completed') {
           completingTask = true;
           sets.push("completed_at = NOW()");
           if (!existing.started_at) sets.push("started_at = COALESCE(started_at, created_at, NOW())");
-          sets.push(`actual_hours = GREATEST(0, ROUND(TIMESTAMPDIFF(SECOND, COALESCE(started_at, created_at, NOW()), NOW()) / 3600.0, 2))`);
+          // Keep time accrued before an on-hold pause and add the current run.
+          sets.push(`actual_hours = GREATEST(0, ROUND((COALESCE(actual_hours, 0) * 3600 + TIMESTAMPDIFF(SECOND, COALESCE(started_at, created_at, NOW()), NOW())) / 3600.0, 2))`);
         }
         if (input.status !== 'completed') sets.push('completed_at = NULL');
         if (input.status === 'pending') {

@@ -408,17 +408,20 @@ export class LeavesService {
     const totalBalance = entitlement.total;
     const totalAvailable = totalBalance + carryover;
     const totalRemaining = Math.max(0, totalAvailable - usage.used - usage.extraUsed);
+    // Report the same figure the per-type rows show, so the total is not smaller
+    // than the visible breakdown when carryover absorbs days beyond entitlement.
+    const usedByPools = balances.casual!.used + balances.sick!.used + balances.proposal!.used;
 
     return {
       balances,
-      totalUsed: usage.used,
+      totalUsed: usedByPools,
       totalBalance: totalBalance,
       totalAvailable,
       totalRemaining,
       carryover,
       extraUsed: usage.extraUsed,
       totalBreakdown: {
-        used: usage.used,
+        used: usedByPools,
         extraUsed: usage.extraUsed,
       },
       year: currentYear,

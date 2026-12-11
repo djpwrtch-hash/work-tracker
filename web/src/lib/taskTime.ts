@@ -18,7 +18,14 @@ export function getTaskDurationHours(task: TaskTimeFields, now: Date = new Date(
   if (task.status === 'in_progress') {
     const startedAt = parseServerTime(task.startedAt ?? task.createdAt ?? null);
     if (!startedAt) return 0;
-    return Math.max(0, (now.getTime() - startedAt.getTime()) / 3_600_000);
+    // Time accrued before an on-hold pause is kept in actualHours.
+    const accrued = finiteNumber(task.actualHours) ?? 0;
+    return Math.max(0, accrued + (now.getTime() - startedAt.getTime()) / 3_600_000);
+  }
+
+  if (task.status === 'on_hold') {
+    // Frozen while paused: only the time recorded before the pause counts.
+    return Math.max(0, finiteNumber(task.actualHours) ?? 0);
   }
 
   if (task.status === 'completed') {

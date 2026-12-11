@@ -505,7 +505,7 @@ export default function AttendancePage() {
 
   const { data: todayAll } = useQuery({
     queryKey: ['todayAll'],
-    queryFn: async () => (await api.get('/attendance/today-all', { params: { limit: 50 } })).data,
+    queryFn: async () => (await api.get('/attendance/today-all', { params: { limit: 500 } })).data,
     refetchInterval: 30000,
     refetchOnWindowFocus: true,
     enabled: !loading && !!user && isAdmin,
@@ -603,8 +603,22 @@ export default function AttendancePage() {
         params.startDate = start;
         params.endDate = end;
       }
-      if (historyMode) params.page = page;
-      return (await api.get(isAdmin ? '/attendance' : '/attendance/my', { params })).data;
+      const url = isAdmin ? '/attendance' : '/attendance/my';
+      if (historyMode) {
+        return (await api.get(url, { params: { ...params, page, limit: 50 } })).data;
+      }
+      // The live table also feeds the export, so walk every page instead of
+      // silently stopping at the first 50 rows.
+      const records: any[] = [];
+      let total = 0;
+      for (let p = 1; ; p++) {
+        const res = await api.get(url, { params: { ...params, page: p, limit: 100 } });
+        const batch = res.data.records ?? [];
+        records.push(...batch);
+        total = Number(res.data.total ?? records.length);
+        if (batch.length === 0 || records.length >= total) break;
+      }
+      return { records, total, page: 1, limit: records.length || 50 };
     },
     enabled: !loading && !!user,
     // Pick up newly HR-accepted extra work without requiring a manual refresh.
@@ -786,7 +800,9 @@ export default function AttendancePage() {
       setAttError('');
       await qc.cancelQueries({ queryKey: ['todayAtt'] });
       const prev = qc.getQueryData(['todayAtt']);
-      qc.setQueryData(['todayAtt'], todayUpdater('work_end', { logout_time: now.toISOString(), working_hours: getDisplayWorkingHours(prev, now), latitude: loc?.latitude, longitude: loc?.longitude, location_accuracy: loc?.accuracy, location_captured_at: loc?.locationCapturedAt }));
+      // Keep remote workdays remote in the optimistic view too.
+      const checkOutStatus = (prev as any)?.status === 'remote' ? 'remote' : 'work_end';
+      qc.setQueryData(['todayAtt'], todayUpdater(checkOutStatus, { logout_time: now.toISOString(), working_hours: getDisplayWorkingHours(prev, now), latitude: loc?.latitude, longitude: loc?.longitude, location_accuracy: loc?.accuracy, location_captured_at: loc?.locationCapturedAt }));
       return { prev };
     },
     onError: (e: any, _v, ctx) => {
@@ -999,7 +1015,9 @@ export default function AttendancePage() {
       setAttError('');
       await qc.cancelQueries({ queryKey: ['todayAtt'] });
       const prev = qc.getQueryData(['todayAtt']);
-      qc.setQueryData(['todayAtt'], todayUpdater('on_break', { pause_start_time: new Date().toISOString(), pause_end_time: null }));
+      // A remote workday stays remote; the open pause marks the break.
+      const pauseStatus = (prev as any)?.status === 'remote' ? 'remote' : 'on_break';
+      qc.setQueryData(['todayAtt'], todayUpdater(pauseStatus, { pause_start_time: new Date().toISOString(), pause_end_time: null }));
       return { prev };
     },
     onError: (e: any, _v, ctx) => {
@@ -1016,7 +1034,9 @@ export default function AttendancePage() {
       setAttError('');
       await qc.cancelQueries({ queryKey: ['todayAtt'] });
       const prev = qc.getQueryData(['todayAtt']);
-      qc.setQueryData(['todayAtt'], todayUpdater('present', { pause_end_time: new Date().toISOString() }));
+      // Resume to the same working mode the day started in (remote stays remote).
+      const resumeStatus = (prev as any)?.status === 'remote' ? 'remote' : 'present';
+      qc.setQueryData(['todayAtt'], todayUpdater(resumeStatus, { pause_end_time: new Date().toISOString() }));
       return { prev };
     },
     onError: (e: any, _v, ctx) => {
@@ -1029,13 +1049,13 @@ export default function AttendancePage() {
   const handleStartPause = () => {
     setAttError('');
     setPendingPause('on_break');
-    startPause.mutate(undefined, { onError: () => setPendingPause(null) });
+    startPause.mutate(undefined, { onSuccess: () => setPendingPause(null), onError: () => setPendingPause(null) });
   };
 
   const handleEndPause = () => {
     setAttError('');
     setPendingPause('present');
-    endPause.mutate(undefined, { onError: () => setPendingPause(null) });
+    endPause.mutate(undefined, { onSuccess: () => setPendingPause(null), onError: () => setPendingPause(null) });
   };
 
   useEffect(() => {
@@ -1197,7 +1217,7 @@ export default function AttendancePage() {
             </div>
             {/* Action Buttons */}
             <div className="flex gap-2 flex-wrap">
-              {!today.logout_time && displayStatus === 'present' && !isPaused && (
+              {!today.logout_time && ['present', 'remote'].includes(displayStatus ?? '') && !isPaused && (
                 <>
                   <button onClick={() => handleStartPause()} disabled={startPause.isPending || endPause.isPending}
                     className="flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-sm font-semibold transition disabled:opacity-50">

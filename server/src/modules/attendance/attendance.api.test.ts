@@ -3,8 +3,9 @@ import request from 'supertest';
 import { randomUUID } from 'crypto';
 import { app, createUser, loginAs, authHeader } from '../../test/helpers.js';
 import db from '../../db/index.js';
-import { getISTNow, getISTDateFromISO, parseUTC, endOfBusinessDate } from '../../lib/time.js';
+import { getISTNow, getISTDate, getISTDateFromISO, parseUTC, endOfBusinessDate } from '../../lib/time.js';
 import { AttendanceService } from './attendance.service.js';
+import { monthlyQuerySchema } from './attendance.schema.js';
 
 const LOC = {
   latitude: 20.2961,
@@ -911,5 +912,124 @@ describe('half-day leave check-in', () => {
 
     const res = await request(app).post('/api/v1/attendance/check-in').set(authHeader(token)).send({ status: 'present' });
     expect(res.status).toBe(403);
+  });
+});
+
+describe('remote status and pauses', () => {
+  it('keeps a remote workday remote across pause and resume', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const today = getISTNow().toISOString().split('T')[0]!;
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, pause_minutes) VALUES (?, ?, ?, 'remote', ?, 0)"
+    ).run(randomUUID(), emp.id, today, `${today} 03:30:00`);
+
+    const paused = await request(app).post('/api/v1/attendance/pause-start').set(authHeader(token)).send({});
+    expect(paused.status).toBe(200);
+    expect(paused.body.status).toBe('remote');
+    expect(paused.body.pause_start_time).not.toBeNull();
+
+    const resumed = await request(app).post('/api/v1/attendance/pause-end').set(authHeader(token)).send({});
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.status).toBe('remote');
+    expect(resumed.body.pause_end_time).not.toBeNull();
+  });
+
+  it('caps an overnight pause at the end of the paused date', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const yesterday = getISTNow();
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    const yesterdayStr = yesterday.toISOString().split('T')[0]!;
+
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, pause_start_time, pause_minutes) VALUES (?, ?, ?, 'on_break', ?, ?, 0)"
+    ).run(randomUUID(), emp.id, yesterdayStr, `${yesterdayStr} 09:00:00`, `${yesterdayStr} 12:30:00`);
+
+    const resumed = await request(app).post('/api/v1/attendance/pause-end').set(authHeader(token)).send({});
+    expect(resumed.status).toBe(200);
+    // ~6h until the end of that date, not ~a full day until "now".
+    expect(Number(resumed.body.pause_minutes)).toBeGreaterThan(300);
+    expect(Number(resumed.body.pause_minutes)).toBeLessThan(400);
+    expect(String(resumed.body.pause_end_time).slice(0, 10)).toBe(yesterdayStr);
+  });
+
+  it('caps the missed-checkout preview at the end of the missed date', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const yesterday = getISTNow();
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    const yesterdayStr = yesterday.toISOString().split('T')[0]!;
+
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, pause_minutes) VALUES (?, ?, ?, 'present', ?, 0)"
+    ).run(randomUUID(), emp.id, yesterdayStr, `${yesterdayStr} 03:30:00`);
+
+    const mine = await request(app).get('/api/v1/attendance/correction-requests/mine').set(authHeader(token));
+    expect(mine.status).toBe(200);
+    expect(mine.body.staleRecord).toBeTruthy();
+    // 09:00 -> end of the same business date is ~15h, never a multi-day figure.
+    expect(Number(mine.body.staleRecord.hoursWorked)).toBeLessThanOrEqual(15.01);
+    expect(Number(mine.body.staleRecord.hoursWorked)).toBeGreaterThan(14.5);
+  });
+});
+
+describe('GET /attendance/monthly side effects', () => {
+  it('does not persist a monthly_overtime snapshot', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+
+    const res = await request(app).get('/api/v1/attendance/monthly?year=2025&month=4').set(authHeader(token));
+    expect(res.status).toBe(200);
+
+    const row = await db.prepare(
+      'SELECT id FROM monthly_overtime WHERE user_id = ? AND year = 2025 AND month = 4'
+    ).get(emp.id);
+    expect(row).toBeUndefined();
+  });
+
+  it('defaults the query month to IST rather than the server local date', () => {
+    const parsed = monthlyQuerySchema.parse({});
+    const [year, month] = getISTDate().split('-').map(Number);
+    expect(parsed.year).toBe(year);
+    expect(parsed.month).toBe(month);
+  });
+});
+
+describe('employee location edits', () => {
+  it('rejects a location patch on a past record', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const id = randomUUID();
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, logout_time, working_hours, pause_minutes) VALUES (?, ?, '2025-01-02', 'work_end', '2025-01-02 09:00:00', '2025-01-02 18:00:00', 8, 0)"
+    ).run(id, emp.id);
+
+    const res = await request(app).patch(`/api/v1/attendance/${id}`).set(authHeader(token)).send({
+      latitude: 20.2961,
+      longitude: 85.8245,
+      accuracy: 10,
+      locationCapturedAt: new Date().toISOString(),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("allows a location patch on today's record", async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const { token } = await loginAs(emp.email, 'Password123!');
+    const today = getISTNow().toISOString().split('T')[0]!;
+    const id = randomUUID();
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, pause_minutes) VALUES (?, ?, ?, 'present', ?, 0)"
+    ).run(id, emp.id, today, `${today} 03:30:00`);
+
+    const res = await request(app).patch(`/api/v1/attendance/${id}`).set(authHeader(token)).send({
+      latitude: 20.2961,
+      longitude: 85.8245,
+      accuracy: 10,
+      locationCapturedAt: new Date().toISOString(),
+    });
+    expect(res.status).toBe(200);
+    expect(Number(res.body.latitude)).toBeCloseTo(20.2961, 4);
   });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getISTDate } from '../../lib/time.js';
 
 const attendanceStatuses = ['present', 'on_break', 'work_end', 'absent', 'leave', 'half_day', 'holiday', 'remote'] as const;
 
@@ -25,8 +26,9 @@ export const locationOptionalSchema = z.object({
 }).refine(latLongTogether, { message: 'latitude and longitude must be provided together', path: ['latitude'] });
 
 export const monthlyQuerySchema = z.object({
-  year: z.coerce.number().int().min(2020).max(2100).default(new Date().getFullYear()),
-  month: z.coerce.number().int().min(1).max(12).default(new Date().getMonth() + 1),
+  // Default to the business (IST) month, not the server's local date.
+  year: z.coerce.number().int().min(2020).max(2100).default(() => Number(getISTDate().slice(0, 4))),
+  month: z.coerce.number().int().min(1).max(12).default(() => Number(getISTDate().slice(5, 7))),
   userId: z.string().trim().optional(),
 });
 
@@ -49,7 +51,7 @@ export const createExtraWorkSchema = z.object({
 
 export const listAttendanceSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  limit: z.coerce.number().int().min(1).max(500).default(20),
   userId: z.string().trim().min(1).optional(),
   includeHolidays: booleanQuery.optional(),
   userIds: z.preprocess(

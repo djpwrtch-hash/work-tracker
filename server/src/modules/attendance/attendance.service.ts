@@ -428,8 +428,9 @@ export class AttendanceService {
     if (!rec.login_time) throw new AppError(400, 'No check-in found for today');
     if (rec.logout_time) throw new AppError(409, 'Already checked out today');
     if (rec.pause_start_time && !rec.pause_end_time) {
-      // Ensure status is on_break even if previous update failed
-      if (rec.status !== 'on_break') {
+      // Ensure the status reflects the break even if a previous update failed.
+      // Remote stays remote: the open pause is what marks the break.
+      if (rec.status !== 'on_break' && rec.status !== 'remote') {
         const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
         await db.prepare("UPDATE attendance SET status = 'on_break', updated_at = ? WHERE id = ?").run(now, rec.id);
         rec.status = 'on_break';
@@ -438,8 +439,11 @@ export class AttendanceService {
     }
 
     const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+    // Keep a remote workday remote across pauses so resuming/checking out does
+    // not silently downgrade it to a regular office day.
+    const pauseStatus = rec.status === 'remote' ? 'remote' : 'on_break';
     // Pause does not capture location.
-    await db.prepare("UPDATE attendance SET pause_start_time = ?, pause_end_time = NULL, status = 'on_break', updated_at = ? WHERE id = ?").run(now, now, rec.id);
+    await db.prepare("UPDATE attendance SET pause_start_time = ?, pause_end_time = NULL, status = ?, updated_at = ? WHERE id = ?").run(now, pauseStatus, now, rec.id);
     logEvent(rec.id, userId, 'pause_start', {}, now);
     const updated = await db.prepare('SELECT * FROM attendance WHERE id = ?').get(rec.id);
     await invalidateAttendanceCache();
@@ -461,16 +465,20 @@ export class AttendanceService {
     if (!rec.pause_start_time || rec.pause_end_time) return rec;
 
     const now = new Date();
+    const pauseEnd = rec.date && dateOnly(rec.date) < getISTDate() ? endOfBusinessDate(dateOnly(rec.date)) : now;
     const pauseStart = parseUTC(rec.pause_start_time);
     const prevMinutes = Number(rec.pause_minutes ?? 0) || 0;
-    const pauseDuration = Math.round((now.getTime() - pauseStart.getTime()) / 600) / 100;
+    // A pause left open overnight ends at the end of its own business date, so it
+    // can never swallow the following day's hours.
+    const pauseDuration = Math.max(0, Math.round((pauseEnd.getTime() - pauseStart.getTime()) / 600) / 100);
     const totalPause = Math.round((prevMinutes + pauseDuration) * 100) / 100;
     const nowIso = now.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+    const pauseEndIso = pauseEnd.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
 
     const restoreStatus = rec.status === 'remote' ? 'remote' : 'present';
     // Resume does not capture location.
     await db.prepare(`UPDATE attendance SET pause_end_time = ?, pause_minutes = ?, status = ?, updated_at = ? WHERE id = ?`)
-      .run(nowIso, totalPause, restoreStatus, nowIso, rec.id);
+      .run(pauseEndIso, totalPause, restoreStatus, nowIso, rec.id);
     logEvent(rec.id, userId, 'pause_end', {}, nowIso);
     const updated = await db.prepare('SELECT * FROM attendance WHERE id = ?').get(rec.id);
     await invalidateAttendanceCache();
@@ -525,13 +533,13 @@ export class AttendanceService {
     }
 
     const totalMs = checkoutAt.getTime() - loginTime.getTime();
-    const rawHours = Math.round((totalMs / 3600000) * 100) / 100;
-    const pauseHours = Math.round((pauseMinutes / 60) * 100) / 100;
-    const workingHours = Math.max(0, Math.round((rawHours - pauseHours) * 100) / 100);
+    const pauseMs = pauseMinutes * 60000;
+    // Round once at the end: rounding hours and pause separately can drift ±0.01.
+    const workingHours = Math.max(0, Math.round(((totalMs - pauseMs) / 3600000) * 100) / 100);
     const status = rec.status === 'remote' ? 'remote' : (workingHours < HALF_DAY_THRESHOLD ? 'half_day' : 'work_end');
 
     const DAY_MS = 8 * 3600000;
-    const overtimeMs = Math.max(0, totalMs - pauseMinutes * 60000 - DAY_MS);
+    const overtimeMs = Math.max(0, totalMs - pauseMs - DAY_MS);
     const overtimeHours = Math.round((overtimeMs / 3600000) * 100) / 100;
 
     await db.prepare(`UPDATE attendance SET
@@ -599,11 +607,16 @@ export class AttendanceService {
     let staleInfo: any = null;
     if (stale) {
       const loginTime = stale.login_time ? parseUTC(stale.login_time) : new Date();
+      // The preview must not exceed the stale record's own business date; a
+      // missed check-out seen the next day is not 20+ hours of work.
+      const cap = endOfBusinessDate(dateOnly(stale.date));
+      const endAt = Date.now() < cap.getTime() ? new Date() : cap;
       let pauseMinutes = Number(stale.pause_minutes ?? 0) || 0;
       if (stale.pause_start_time) {
-        pauseMinutes += Math.round((Date.now() - parseUTC(stale.pause_start_time).getTime()) / 60000);
+        const pauseStart = parseUTC(stale.pause_start_time);
+        pauseMinutes += Math.max(0, Math.round((endAt.getTime() - pauseStart.getTime()) / 60000));
       }
-      const hoursWorked = Math.max(0, Math.round(((Date.now() - loginTime.getTime()) / 3600000 - pauseMinutes / 60) * 100) / 100);
+      const hoursWorked = Math.max(0, Math.round(((endAt.getTime() - loginTime.getTime()) / 3600000 - pauseMinutes / 60) * 100) / 100);
       staleInfo = { id: stale.id, date: stale.date, loginTime: stale.login_time, hoursWorked };
     }
 
@@ -886,7 +899,7 @@ export class AttendanceService {
 
     const isMonthView = !startDate && !endDate;
     const overtime = isMonthView
-      ? await AttendanceService.calculateMonthlyOvertime(userId, year, month)
+      ? await AttendanceService.calculateMonthlyOvertime(userId, year, month, getISTDate(), false)
       : await computeOvertimeForWindow(userId, start, end, getISTDate());
 
     const pauseRow = await db.prepare(
@@ -967,6 +980,19 @@ export class AttendanceService {
       if (disallowed.length > 0) throw new AppError(403, `Only location fields can be updated by an employee (disallowed: ${disallowed.join(', ')})`);
       // Enforce the director-controlled location toggle on the server too (the client may be stale).
       if (requested.some((k) => allowedForSelf.includes(k))) {
+        // Employees may only attach location to today's record (or yesterday's
+        // just-closed stale record while the GPS fix lands). Older records are
+        // HR-only.
+        const recDate = dateOnly(existing.date);
+        const updatedMs = existing.updated_at ? parseUTC(String(existing.updated_at)).getTime() : 0;
+        const recentlyClosed = !!existing.logout_time && Date.now() - updatedMs <= 10 * 60000;
+        const istNow = getISTNow();
+        istNow.setUTCDate(istNow.getUTCDate() - 1);
+        const yesterday = istNow.toISOString().split('T')[0]!;
+        const editableDate = recDate === getISTDate() || (recDate === yesterday && recentlyClosed);
+        if (!editableDate) {
+          throw new AppError(403, "Location can only be updated for today's attendance record");
+        }
         const priv = await db.prepare('SELECT location_enabled FROM users WHERE id = ?').get(existing.user_id) as any;
         if (priv && Number(priv.location_enabled) === 0) throw new AppError(403, 'Location capture is disabled for your account (director-controlled).');
       }
@@ -1064,9 +1090,9 @@ export class AttendanceService {
     const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
     // Single source of truth: prorated standard, actual (including today's live
-    // time), manual adjustments and the resulting overtime. Also persists the
-    // monthly_overtime row so cron/all-users views agree.
-    const overtime = await AttendanceService.calculateMonthlyOvertime(userId, year, month);
+    // time), manual adjustments and the resulting overtime. Read-only: GET must
+    // not write a monthly snapshot.
+    const overtime = await AttendanceService.calculateMonthlyOvertime(userId, year, month, getISTDate(), false);
 
     const statusRows = await db.prepare('SELECT status, count(*) as count FROM attendance WHERE user_id = ? AND date >= ? AND date <= ? GROUP BY status').all(userId, start, end) as any[];
     const summary: Record<string, number> = {};
@@ -1099,17 +1125,21 @@ export class AttendanceService {
     };
   }
 
-  static async calculateMonthlyOvertime(userId: string, year: number, month: number, asOfDate: string = getISTDate()): Promise<OvertimeComputation> {
+  static async calculateMonthlyOvertime(userId: string, year: number, month: number, asOfDate: string = getISTDate(), persist = true): Promise<OvertimeComputation> {
     const start = `${year}-${String(month).padStart(2, '0')}-01`;
     const lastDay = new Date(year, month, 0).getDate();
     const end = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
     const overtime = await computeOvertimeForWindow(userId, start, end, asOfDate);
 
-    const id = uuid();
-    await db.prepare(
-      "INSERT INTO monthly_overtime (id, user_id, year, month, standard_hours, actual_hours, overtime_hours, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) ON DUPLICATE KEY UPDATE standard_hours = VALUES(standard_hours), actual_hours = VALUES(actual_hours), overtime_hours = VALUES(overtime_hours), updated_at = NOW()"
-    ).run(id, userId, year, month, overtime.standardHours, overtime.actualHours, overtime.overtimeHours);
+    // Reads (GET /monthly, history) stay side-effect free; only the cron and
+    // explicit recalculation persist a snapshot.
+    if (persist) {
+      const id = uuid();
+      await db.prepare(
+        "INSERT INTO monthly_overtime (id, user_id, year, month, standard_hours, actual_hours, overtime_hours, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) ON DUPLICATE KEY UPDATE standard_hours = VALUES(standard_hours), actual_hours = VALUES(actual_hours), overtime_hours = VALUES(overtime_hours), updated_at = NOW()"
+      ).run(id, userId, year, month, overtime.standardHours, overtime.actualHours, overtime.overtimeHours);
+    }
 
     return overtime;
   }

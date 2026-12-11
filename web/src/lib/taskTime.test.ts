@@ -37,6 +37,16 @@ describe('getTaskDurationHours', () => {
       startedAt: '2026-12-09T12:00:00Z',
     }, new Date('2026-12-09T11:00:00Z'))).toBe(0);
   });
+
+  it('adds frozen actual hours when a resumed task is running again', () => {
+    const now = new Date('2026-12-09T12:00:00Z');
+    expect(getTaskDurationHours({ status: 'in_progress', startedAt: '2026-12-09T11:30:00Z', actualHours: 2 }, now)).toBe(2.5);
+  });
+
+  it('shows only frozen time while a task is on hold', () => {
+    expect(getTaskDurationHours({ status: 'on_hold', actualHours: 2.25 }, new Date())).toBe(2.25);
+    expect(getTaskDurationHours({ status: 'on_hold' }, new Date())).toBe(0);
+  });
 });
 
 describe('formatDurationHours', () => {

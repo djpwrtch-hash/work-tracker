@@ -152,4 +152,41 @@ describe('task time', () => {
     expect(verify.body.status).toBe('in_progress');
     expect(verify.body.completedAt).toBeNull();
   });
+
+  it('freezes task time while on hold and only adds the resumed run', async () => {
+    const assigner = await createUser({ role: 'director', password: 'Password123!' });
+    const worker = await createUser({ password: 'Password123!' });
+    const { token: assignerToken } = await loginAs(assigner.email, 'Password123!');
+    const { token: workerToken } = await loginAs(worker.email, 'Password123!');
+    const teamName = `Hold Time ${Date.now()}`;
+    await request(app).post('/api/v1/teams').set(authHeader(assignerToken)).send({ teamName, memberIds: [worker.id] });
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(assignerToken)).send({
+      title: 'Pause the clock',
+      assigneeIds: [worker.id],
+      teamName,
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+
+    // Two hours of work, then the task goes on hold.
+    await db.prepare('UPDATE tasks SET started_at = NOW() - INTERVAL 120 MINUTE WHERE id = ?').run(id);
+    const paused = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'on_hold' });
+    expect(paused.status).toBe(200);
+    expect(paused.body.status).toBe('on_hold');
+    expect(paused.body.startedAt).toBeNull();
+    expect(paused.body.actualHours).toBeGreaterThanOrEqual(1.9);
+    expect(paused.body.actualHours).toBeLessThan(2.1);
+
+    // Resuming starts a fresh run; completing adds only that run.
+    const resumed = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'in_progress' });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.startedAt).toBeTruthy();
+
+    await db.prepare('UPDATE tasks SET started_at = NOW() - INTERVAL 30 MINUTE WHERE id = ?').run(id);
+    const completed = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'completed' });
+    expect(completed.status).toBe(200);
+    expect(completed.body.actualHours).toBeGreaterThanOrEqual(2.4);
+    expect(completed.body.actualHours).toBeLessThan(2.6);
+  });
 });
