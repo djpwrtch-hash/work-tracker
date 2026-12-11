@@ -105,6 +105,9 @@ const PRESENT_ATTENDANCE_STATUSES = ['present', 'work_end', 'on_break', 'half_da
  */
 function normalizeAttendanceSummary(summary: Record<string, number>): Record<string, number> {
   const present = PRESENT_ATTENDANCE_STATUSES.reduce((n, s) => n + (summary[s] ?? 0), 0);
+  // Keep the raw status counts as well: attendance clients and the analytics
+  // daily shape read them directly, while `present` is the aggregated display
+  // value that also counts checked-out/half-day/remote days.
   return { ...summary, present };
 }
 

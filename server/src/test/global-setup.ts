@@ -12,8 +12,14 @@ import { resolveTestDbConfig } from './test-db.js';
 // version expects: schema.sql + migrations 1-19.
 export async function resetTestDatabase(): Promise<{ database: string; tables: number }> {
   const cfg = resolveTestDbConfig();
+  // Match the application pool: UTC session timezone and DATE strings. This
+  // bootstrap connection only runs DDL today, but keeping it aligned stops a
+  // test-only timezone difference from creeping into schema/default handling.
   const connection = await mysql.createConnection({
     host: cfg.host, port: cfg.port, user: cfg.user, password: cfg.password,
+    timezone: '+00:00',
+    dateStrings: ['DATE'],
+    charset: 'utf8mb4',
   });
   try {
     await connection.query(`DROP DATABASE IF EXISTS \`${cfg.database}\``);

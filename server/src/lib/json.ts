@@ -10,7 +10,10 @@ export function parseJsonArray(value: unknown): string[] {
     try {
       const parsed = JSON.parse(value);
       return Array.isArray(parsed) ? parsed.map(String) : [];
-    } catch {
+    } catch (e) {
+      // Treat a malformed column as empty so one bad row cannot break attendance
+      // or leave listings, but do not hide data corruption completely.
+      console.warn('[json] Ignoring malformed JSON array column:', (e as Error).message);
       return [];
     }
   }

@@ -375,12 +375,21 @@ describe('extra work flow', () => {
     expect(monthly.body.summary.present).toBe(5);
     expect(monthly.body.summary.absent).toBe(1);
     expect(monthly.body.summary.leave).toBe(1);
+    // Raw status keys are intentionally retained for clients that read them.
+    expect(monthly.body.summary.work_end).toBe(1);
+    expect(monthly.body.summary.half_day).toBe(1);
+    expect(monthly.body.summary.remote).toBe(1);
+    expect(monthly.body.summary.on_break).toBe(1);
 
     const history = await request(app).get(`/api/v1/attendance/history/${emp.id}?year=2025&month=6`).set(authHeader(dirToken));
     expect(history.status).toBe(200);
     expect(history.body.summary.present).toBe(5);
     expect(history.body.summary.absent).toBe(1);
     expect(history.body.summary.leave).toBe(1);
+    expect(history.body.summary.work_end).toBe(1);
+    expect(history.body.summary.half_day).toBe(1);
+    expect(history.body.summary.remote).toBe(1);
+    expect(history.body.summary.on_break).toBe(1);
   });
 
   it('rejects invalid extra-work payloads', async () => {
