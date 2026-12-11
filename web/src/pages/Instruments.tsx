@@ -9,6 +9,10 @@ import { useConfirm } from '@/components/ConfirmDialog';
 import { toast } from 'sonner';
 import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
 import Modal from '@/components/Modal';
+import InstrumentsWipBanner from '@/components/InstrumentsWipBanner';
+
+// Flip to false once the Instruments feature is finished.
+const INSTRUMENTS_WIP = true;
 
 export default function InstrumentsPage() {
   const { user, loading } = useAuth();
@@ -69,11 +73,15 @@ export default function InstrumentsPage() {
           </div>
           {isManager && (
             <button onClick={openCreate}
-              className="flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 text-sm font-semibold transition">
+              disabled={INSTRUMENTS_WIP}
+              title={INSTRUMENTS_WIP ? 'Instruments is under progress' : undefined}
+              className="flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed">
               <Plus className="h-4 w-4" />Add Instrument
             </button>
           )}
         </div>
+
+        {INSTRUMENTS_WIP && <InstrumentsWipBanner />}
 
         <ResponsiveTable
           columns={columns}
@@ -82,7 +90,7 @@ export default function InstrumentsPage() {
           empty={isLoading
             ? <Loader2 className="h-6 w-6 animate-spin text-slate-500" />
             : <p className="text-sm text-slate-500">No instruments added</p>}
-          actions={isManager ? (i: any) => (
+          actions={isManager && !INSTRUMENTS_WIP ? (i: any) => (
             <div className="flex items-center gap-1">
               <button onClick={() => openEdit(i)} aria-label="Edit instrument" title="Edit instrument"
                 className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition">

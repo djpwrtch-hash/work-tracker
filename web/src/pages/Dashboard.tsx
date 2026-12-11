@@ -6,6 +6,7 @@ import { listenOnSocket } from '@/lib/socket';
 import { useEffect, useMemo } from 'react';
 import { dayTypeLabel, formatOvertimeHours, formatWorkedDuration } from '@/lib/utils';
 import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
+import InstrumentsWipBanner from '@/components/InstrumentsWipBanner';
 
 import {
   ClipboardList, CalendarCheck, CalendarDays, TrendingUp, Clock, Users, Building2,
@@ -346,6 +347,7 @@ export default function DashboardPage() {
 
   return (
     <DashboardLayout>
+      <div className="mb-6"><InstrumentsWipBanner /></div>
       {user.accessLevel === 'employee' ? <EmployeeDashboard loading={loading} user={user} /> : <AdminDashboard loading={loading} user={user} />}
     </DashboardLayout>
   );

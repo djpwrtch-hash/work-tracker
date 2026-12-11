@@ -34,6 +34,11 @@ const Sidebar = ({ mobile = false, nav, pathname, handleMobileClose, user, logou
                 {n.badge > 99 ? '99+' : n.badge}
               </span>
             )}
+            {n.wip && (
+              <span className="ml-auto inline-flex items-center justify-center rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                WIP
+              </span>
+            )}
           </Link>
         );
       })}
@@ -109,7 +114,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Employee Database', href: '/employee-database', icon: Database, show: isAdminOrHr },
     { name: 'Project Team', href: '/team', icon: Users, show: true },
     { name: 'Holidays', href: '/holidays', icon: Sun, show: isAdminOrHr },
-    { name: 'Instruments', href: '/instruments', icon: Wrench, show: true },
+    { name: 'Instruments', href: '/instruments', icon: Wrench, show: true, wip: true },
     { name: 'Departments', href: '/departments', icon: Building2, show: true },
     { name: 'Roles', href: '/roles', icon: ShieldCheck, show: isAdminOrHr },
     { name: 'Users', href: '/users', icon: UserCog, show: isAdmin },
