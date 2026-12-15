@@ -186,6 +186,25 @@ async function buildPerformance(userId: string, formData: Record<string, any> | 
   };
 }
 
+async function computeTodayWorkMinutes(userId: string) {
+  const today = getISTDate();
+  const rows = await db.prepare('SELECT login_time, logout_time, working_hours, pause_minutes, pause_start_time, pause_end_time FROM attendance WHERE user_id = ? AND date = ?').all(userId, today) as any[];
+  const now = Date.now();
+  let minutes = 0;
+  for (const r of rows) {
+    if (!r.login_time) continue;
+    if (r.logout_time && r.working_hours != null) { minutes += Number(r.working_hours) * 60; continue; }
+    const login = new Date(r.login_time).getTime();
+    const end = r.logout_time ? new Date(r.logout_time).getTime() : now;
+    let pause = Number(r.pause_minutes ?? 0);
+    if (!r.logout_time && r.pause_start_time && !r.pause_end_time) {
+      pause += (now - new Date(r.pause_start_time).getTime()) / 60000;
+    }
+    minutes += Math.max(0, (end - login) / 60000 - pause);
+  }
+  return Math.max(0, Math.round(minutes));
+}
+
 export class AppraisalsService {
   static async create(userId: string, input: any) {
     const today = getISTDate();
@@ -211,6 +230,17 @@ export class AppraisalsService {
         designation: user.designation ?? '',
         grade: '',
         qualification: user.qualification ?? '',
+      };
+    }
+    // Leave figures live in the database (leaves table) - snapshot them into the
+    // form instead of asking the employee to type them.
+    if (!data.leave_status) {
+      const balance = await LeavesService.getBalance(userId, year);
+      const b = balance.balances;
+      data.leave_status = {
+        opening: { casual: b.casual?.total ?? 0, sick: b.sick?.total ?? 0, proposal: b.proposal?.total ?? 0 },
+        claimed: { casual: b.casual?.used ?? 0, sick: b.sick?.used ?? 0, proposal: b.proposal?.used ?? 0 },
+        closing: { casual: b.casual?.remaining ?? 0, sick: b.sick?.remaining ?? 0, proposal: b.proposal?.remaining ?? 0 },
       };
     }
 
@@ -358,6 +388,7 @@ export class AppraisalsService {
       ]);
       const planVsProgress = await buildPlanVsProgress(user.id, year, month);
       const performance = await buildPerformance(user.id, formData, year, month);
+      const todayWorkMinutes = await computeTodayWorkMinutes(user.id);
 
       employees.push({
         userId: user.id,
@@ -371,6 +402,7 @@ export class AppraisalsService {
         },
         form,
         attendance,
+        todayWorkMinutes,
         leave,
         planVsProgress,
         performance,

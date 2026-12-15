@@ -2,15 +2,13 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
-import { statusColor } from '@/lib/utils';
+import { statusColor, formatHoursAsDuration, formatOvertimeHours } from '@/lib/utils';
 import { useState } from 'react';
 import { Plus, Loader2 } from 'lucide-react';
 import Modal from '@/components/Modal';
 
 const WORK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
 const LEAVE_TYPES = ['casual', 'sick', 'proposal'] as const;
-const LEAVE_BUCKETS = ['opening', 'claimed', 'closing'] as const;
-const ATT_KEYS = ['present', 'absent', 'late', 'on_break', 'work_end', 'leave', 'half_day', 'remote', 'holiday'] as const;
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Draft',
@@ -100,11 +98,6 @@ function buildAppraisalFormValues(employee: any, form: any): any {
       overall: null,
       overallComment: '',
     },
-    leave_status: {
-      opening: { casual: 0, sick: 0, proposal: 0 },
-      claimed: { casual: 0, sick: 0, proposal: 0 },
-      closing: { casual: 0, sick: 0, proposal: 0 },
-    },
     proposal_report: { items: PROPOSAL_ITEM_DEFS.map((it) => ({ ...it, done: false, withinTime: null })) },
     lists: { entries: LIST_LABELS.map(() => ({ from: '', to: '' })) },
     punctuality: { status: '', bottomLineImprovement: '' },
@@ -121,18 +114,6 @@ function normalizeRatings(r: any): any {
   return out;
 }
 
-function normalizeLeaveStatus(ls: any): any {
-  const out: any = {};
-  for (const b of LEAVE_BUCKETS) {
-    out[b] = {};
-    for (const t of LEAVE_TYPES) {
-      const v = ls?.[b]?.[t];
-      out[b][t] = v === null || v === undefined || v === '' ? 0 : Number(v);
-    }
-  }
-  return out;
-}
-
 function buildAppraisalData(values: any): any {
   const data: any = {};
   if (values?.employee_data) data.employee_data = values.employee_data;
@@ -144,7 +125,6 @@ function buildAppraisalData(values: any): any {
       overallComment: values.competencies.overallComment ?? '',
     };
   }
-  if (values?.leave_status) data.leave_status = normalizeLeaveStatus(values.leave_status);
   if (values?.proposal_report) {
     data.proposal_report = {
       items: (values.proposal_report.items ?? []).map((it: any) => ({
@@ -222,75 +202,58 @@ function PlanVsProgressTable({ planVsProgress }: { planVsProgress: any }) {
   );
 }
 
-function AttendanceSummary({ attendance }: { attendance: any }) {
-  const a = attendance ?? {};
-  const summary = a?.summary ?? {};
+function formatMinutes(minutes: number | null | undefined): string {
+  const m = Number(minutes) || 0;
+  if (m <= 0) return '0m';
+  const h = Math.floor(m / 60);
+  const min = Math.round(m % 60);
+  if (h === 0) return `${Math.round(m)}m`;
+  if (min === 0) return `${h}h`;
+  return `${h}h ${min}m`;
+}
+
+function SummaryTile({ label, value, valueClass = 'text-white' }: { label: string; value: string; valueClass?: string }) {
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-        {ATT_KEYS.map((k) => (
-          <div key={k} className="bg-slate-800/50 border border-slate-800 rounded-xl p-2 text-center">
-            <p className="text-[10px] text-slate-500 uppercase">{k.replace(/_/g, ' ')}</p>
-            <p className="text-sm font-semibold text-white">{disp(summary[k] ?? 0)}</p>
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-4 text-xs text-slate-400">
-        <span>Total Working Hours: {disp(a?.totalWorkingHours)}</span>
-        <span>Total Overtime Hours: {disp(a?.totalOvertimeHours)}</span>
-        <span>Regular Hours: {disp(a?.regularHours)}</span>
-        <span>Total Pause Minutes: {disp(a?.totalPauseMinutes)}</span>
-        <span>Total Extra Work Hours: {disp(a?.totalExtraWorkHours)}</span>
-      </div>
+    <div className="bg-slate-800 rounded-xl p-3">
+      <p className="text-xs text-slate-400">{label}</p>
+      <p className={`text-lg font-bold mt-1 ${valueClass}`}>{value}</p>
     </div>
   );
 }
 
-function LeaveStatus({ leave, formData }: { leave: any; formData: any }) {
-  const l = leave ?? {};
-  const ls = formData?.leave_status ?? null;
+function AttendanceSummary({ attendance, todayWorkMinutes }: { attendance: any; todayWorkMinutes?: number }) {
+  const a = attendance ?? {};
+  const summary = a?.summary ?? {};
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
+      <SummaryTile label="Total Working Time" value={formatHoursAsDuration(Number(a?.totalWorkingHours ?? 0))} />
+      <SummaryTile label="Today Worktime" value={formatMinutes(todayWorkMinutes ?? 0)} />
+      <SummaryTile label="Standard Hours (through today)" value={formatHoursAsDuration(Number(a?.standardHours ?? 0))} valueClass="text-slate-300" />
+      <SummaryTile label="Overtime" value={formatOvertimeHours(Number(a?.totalOvertimeHours ?? 0))} valueClass="text-amber-400" />
+      <SummaryTile label="Total Break" value={formatMinutes(Number(a?.totalPauseMinutes ?? 0))} />
+      <SummaryTile label="Days Present" value={String(summary.present ?? 0)} />
+      <SummaryTile label="Days Absent" value={String(summary.absent ?? 0)} valueClass="text-rose-400" />
+    </div>
+  );
+}
+
+function LeaveStatus({ leave }: { leave: any }) {
+  const balances = leave?.balances ?? {};
   return (
     <div className="space-y-3">
-      {ls ? (
-        <div>
-          <p className="text-sm font-semibold text-white mb-2">Leave Status</p>
-          <div className="overflow-x-auto rounded-xl border border-slate-800">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs text-slate-500 border-b border-slate-800 bg-slate-900/50">
-                  <th className="px-4 py-2 font-medium">Type</th>
-                  {LEAVE_BUCKETS.map((b) => (
-                    <th key={b} className="px-4 py-2 font-medium capitalize">{b[0].toUpperCase() + b.slice(1)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {LEAVE_TYPES.map((t) => (
-                  <tr key={t} className="border-b border-slate-800/60">
-                    <td className="px-4 py-2 text-slate-300 capitalize">{t}</td>
-                    {LEAVE_BUCKETS.map((b) => (
-                      <td key={b} className="px-4 py-2 text-slate-300">{disp(ls?.[b]?.[t])}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : null}
       <div className="overflow-x-auto rounded-xl border border-slate-800">
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-slate-500 border-b border-slate-800 bg-slate-900/50">
               <th className="px-4 py-2 font-medium">Type</th>
-              <th className="px-4 py-2 font-medium">Total</th>
-              <th className="px-4 py-2 font-medium">Used</th>
-              <th className="px-4 py-2 font-medium">Remaining</th>
+              <th className="px-4 py-2 font-medium">Opening</th>
+              <th className="px-4 py-2 font-medium">Claimed</th>
+              <th className="px-4 py-2 font-medium">Closing</th>
             </tr>
           </thead>
           <tbody>
             {LEAVE_TYPES.map((t) => {
-              const b = l?.balances?.[t] ?? {};
+              const b = balances?.[t] ?? {};
               return (
                 <tr key={t} className="border-b border-slate-800/60">
                   <td className="px-4 py-2 text-slate-300 capitalize">{t}</td>
@@ -304,8 +267,8 @@ function LeaveStatus({ leave, formData }: { leave: any; formData: any }) {
         </table>
       </div>
       <div className="flex flex-wrap gap-4 text-xs text-slate-400">
-        <span>Total Used: {disp(l?.totalUsed)}</span>
-        <span>Total Remaining: {disp(l?.totalRemaining)}</span>
+        <span>Total Used: {disp(leave?.totalUsed)}</span>
+        <span>Total Remaining: {disp(leave?.totalRemaining)}</span>
       </div>
     </div>
   );
@@ -500,19 +463,6 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
             <textarea rows={2} value={values?.competencies?.overallComment ?? ''} onChange={(e) => setValue(['competencies', 'overallComment'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
           </div>
         </div>
-        {LEAVE_BUCKETS.map((bucket) => (
-          <div key={bucket}>
-            <p className="block text-sm text-slate-300 mb-1">{bucket.charAt(0).toUpperCase() + bucket.slice(1)}</p>
-            <div className="grid grid-cols-3 gap-2">
-              {LEAVE_TYPES.map((t) => (
-                <div key={t}>
-                  <label className="block text-xs text-slate-500 mb-1">{t}</label>
-                  <input type="number" value={values?.leave_status?.[bucket]?.[t] ?? ''} onChange={(e) => setValue(['leave_status', bucket, t], e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-white" />
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
         {(values?.proposal_report?.items ?? []).map((it: any, i: number) => (
           <div key={i} className="flex items-center gap-2">
             <input type="checkbox" checked={!!it?.done} onChange={(e) => setValue(['proposal_report', 'items', i, 'done'], e.target.checked)} className="h-4 w-4 accent-violet-600" />
@@ -575,14 +525,27 @@ export default function AppraisalsPage() {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
+  const [selectedEmployee, setSelectedEmployee] = useState('');
   const [formTarget, setFormTarget] = useState<AppraisalFormTarget | null>(null);
   const [formValues, setFormValues] = useState<any>(null);
   const [error, setError] = useState('');
 
+  // Employees can only see themselves; admins/HR pick an employee first and see
+  // nothing until one is selected.
+  const effectiveEmployee = isDirectorOrHr ? selectedEmployee : (user?.id ?? '');
+
+  const { data: usersData } = useQuery({
+    queryKey: ['usersList', 100],
+    queryFn: async () => (await api.get('/users?limit=100')).data,
+    retry: false,
+    enabled: isDirectorOrHr && !loading && !!user,
+  });
+  const employeeOptions: any[] = usersData?.users ?? [];
+
   const { data: summary, isLoading, isError } = useQuery({
-    queryKey: ['appraisals', year, month],
-    queryFn: async () => (await api.get('/appraisals/summary', { params: { year, month } })).data,
-    enabled: !loading && !!user,
+    queryKey: ['appraisals', year, month, effectiveEmployee],
+    queryFn: async () => (await api.get('/appraisals/summary', { params: { year, month, userId: effectiveEmployee } })).data,
+    enabled: !loading && !!user && !!effectiveEmployee,
   });
 
   const employees: any[] = (summary as any)?.employees ?? [];
@@ -621,19 +584,17 @@ export default function AppraisalsPage() {
   };
 
   const handleNewAppraisal = () => {
-    if (user) {
-      const emp = employees.find((e: any) => e?.userId === user.id);
-      if (emp) {
-        openFormFor(emp, emp.form ?? null);
-        return;
-      }
+    const emp = employees[0] ?? null;
+    if (emp) {
+      openFormFor(emp, emp.form ?? null);
+      return;
+    }
+    if (user && effectiveEmployee === user.id) {
       openFormFor({
         employee: { id: user.id, firstName: user.firstName, lastName: user.lastName, designation: user.designation ?? '', qualification: (user as any).qualification ?? '' },
         performance: {},
       });
-      return;
     }
-    if (employees.length > 0) openFormFor(employees[0], employees[0].form ?? null);
   };
 
   const handleFormSubmit = () => {
@@ -664,9 +625,18 @@ export default function AppraisalsPage() {
             <h1 className="text-2xl font-bold text-white">Appraisal</h1>
             <p className="text-sm text-slate-500">Self Appraisal - to be submitted on the 1st day of each month</p>
           </div>
-          <button onClick={handleNewAppraisal} className="flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 text-sm font-semibold transition"><Plus className="h-4 w-4" />New Appraisal</button>
+          <button onClick={handleNewAppraisal} disabled={!effectiveEmployee} className="flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50"><Plus className="h-4 w-4" />New Appraisal</button>
         </div>
         <div className="flex gap-3 flex-wrap">
+          {isDirectorOrHr && (
+            <div>
+              <label className="block text-sm text-slate-400 mb-1">Employee</label>
+              <select value={selectedEmployee} onChange={(e) => setSelectedEmployee(e.target.value)} className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white min-w-[200px]">
+                <option value="">Select an employee</option>
+                {employeeOptions.map((emp: any) => <option key={emp.id} value={emp.id}>{emp.firstName} {emp.lastName}</option>)}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-sm text-slate-400 mb-1">Year</label>
             <select value={year} onChange={(e) => setYear(Number(e.target.value))} className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white">
@@ -680,7 +650,9 @@ export default function AppraisalsPage() {
             </select>
           </div>
         </div>
-        {isLoading ? (
+        {!effectiveEmployee ? (
+          <p className="text-center text-slate-500 py-8">Select an employee to view the appraisal</p>
+        ) : isLoading ? (
           <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>
         ) : (
           <div className="space-y-4">
@@ -719,11 +691,11 @@ export default function AppraisalsPage() {
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Attendance Summary</h4>
-                    <AttendanceSummary attendance={emp?.attendance} />
+                    <AttendanceSummary attendance={emp?.attendance} todayWorkMinutes={emp?.todayWorkMinutes} />
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Leave Status</h4>
-                    <LeaveStatus leave={emp?.leave} formData={formData} />
+                    <LeaveStatus leave={emp?.leave} />
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Performance</h4>

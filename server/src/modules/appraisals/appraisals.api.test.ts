@@ -97,6 +97,15 @@ describe('appraisal form lifecycle', () => {
       grade: '',
       qualification: '',
     });
+    // Leave figures are snapshotted from the database, not typed by the employee.
+    const ls = req.body.data.leave_status;
+    expect(ls).toBeDefined();
+    for (const bucket of ['opening', 'claimed', 'closing']) {
+      for (const t of ['casual', 'sick', 'proposal']) expect(typeof ls[bucket][t]).toBe('number');
+    }
+    expect(ls.closing.casual).toBe(ls.opening.casual - ls.claimed.casual);
+    expect(ls.closing.sick).toBe(ls.opening.sick - ls.claimed.sick);
+    expect(ls.closing.proposal).toBe(ls.opening.proposal - ls.claimed.proposal);
   });
 
   it('lists and fetches the created form with data', async () => {
@@ -210,6 +219,8 @@ describe('appraisal form lifecycle', () => {
     expect(typeof emp.attendance.totalWorkingHours).toBe('number');
     expect(emp.attendance.totalWorkingHours).toBeGreaterThanOrEqual(0);
     expect(emp.attendance.summary).toBeDefined();
+    expect(typeof emp.todayWorkMinutes).toBe('number');
+    expect(emp.todayWorkMinutes).toBeGreaterThanOrEqual(0);
     expect(emp.leave.balances).toBeDefined();
     expect(emp.leave.balances.casual).toBeDefined();
     expect(emp.form.status).toBe('draft');
