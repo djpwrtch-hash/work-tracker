@@ -15,7 +15,7 @@ export default function AppraisalWipBanner() {
       <div className="text-sm">
         <p className="font-semibold text-amber-200">Appraisal — Coming Soon</p>
         <p className="mt-0.5 text-amber-300/90">
-          The appraisal section is under progress and will be published to all employees soon.
+          The appraisal section is under progress and will be published soon.
         </p>
       </div>
     </div>
