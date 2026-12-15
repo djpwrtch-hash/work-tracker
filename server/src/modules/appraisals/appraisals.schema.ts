@@ -41,17 +41,24 @@ export const employeeDataSchema = z.object({
   designation: z.string().trim().max(100).default(''),
   grade: z.string().trim().max(50).default(''),
   qualification: z.string().trim().max(100).default(''),
+  joiningDate: z.string().trim().max(10).default(''),
 });
 
+const ratingsSchema = z.object({
+  A: rating, B: rating, C: rating, D: rating, E: rating, F: rating, G: rating, H: rating,
+}).default(emptyRatings);
+
 export const worksSchema = z.object({
-  ratings: z.object({
-    A: rating, B: rating, C: rating, D: rating, E: rating, F: rating, G: rating, H: rating,
-  }).default(emptyRatings),
-  works: z.array(z.string().trim().min(1).max(1000)).max(5, 'At most 5 works').default([]),
+  // One rating row per handled work (best 2-5), each rated A-H on a 1-10 scale.
+  workRatings: z.array(z.object({
+    work: z.string().trim().min(1, 'Work name is required').max(1000),
+    ratings: ratingsSchema,
+  })).max(5, 'At most 5 works').default([]),
   restrictions: z.string().trim().max(5000).default(''),
   trainingSuggestions: z.string().trim().max(5000).default(''),
   nextWorkPlan: z.string().trim().max(5000).default(''),
   nextStrategy: z.string().trim().max(5000).default(''),
+  teamMateOrder: z.array(z.string().trim().min(1).max(150)).max(50).default([]),
 });
 
 export const competenciesSchema = z.object({
@@ -84,6 +91,7 @@ export const proposalReportSchema = z.object({
     label: z.string().trim().max(200).default(''),
     done: z.boolean().default(false),
     withinTime: z.boolean().nullable().default(null),
+    timeLine: z.string().trim().max(200).default(''),
   })).max(10).default([]),
 });
 

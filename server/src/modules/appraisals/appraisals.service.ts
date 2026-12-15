@@ -72,7 +72,7 @@ async function loadFormById(id: string) {
 async function buildPlanVsProgress(userId: string, year: number, month: number) {
   const { start, end, lastDay } = monthRange(year, month);
 
-  const plans = await db.prepare('SELECT id, date, planned_work FROM work_plans WHERE user_id = ? AND date >= ? AND date <= ?').all(userId, start, end) as any[];
+  const plans = await db.prepare('SELECT id, date, planned_work, status, submitted_at FROM work_plans WHERE user_id = ? AND date >= ? AND date <= ?').all(userId, start, end) as any[];
   const planByDate = new Map<string, any>();
   for (const p of plans) planByDate.set(String(p.date).slice(0, 10), p);
 
@@ -86,43 +86,22 @@ async function buildPlanVsProgress(userId: string, year: number, month: number) 
     }
   }
 
-  const attRows = await db.prepare('SELECT date, status, login_time, logout_time, working_hours, overtime_hours, pause_minutes FROM attendance WHERE user_id = ? AND date >= ? AND date <= ?').all(userId, start, end) as any[];
-  const attByDate = new Map<string, any[]>();
-  for (const r of attRows) {
-    const d = String(r.date).slice(0, 10);
-    if (!attByDate.has(d)) attByDate.set(d, []);
-    attByDate.get(d)!.push(r);
-  }
-
-  const extraRows = await db.prepare('SELECT date, COALESCE(SUM(hours), 0) AS total FROM attendance_extra_work WHERE user_id = ? AND date >= ? AND date <= ? AND accepted = 1 GROUP BY date').all(userId, start, end) as any[];
-  const extraByDate = new Map<string, number>();
-  for (const r of extraRows) extraByDate.set(String(r.date).slice(0, 10), Number(r.total ?? 0));
+  const reports = await db.prepare('SELECT id, date, work_completed_today, current_progress, pending_work, blockers, tomorrow_plan, status, submitted_at FROM work_reports WHERE user_id = ? AND date >= ? AND date <= ?').all(userId, start, end) as any[];
+  const reportByDate = new Map<string, any>();
+  for (const r of reports) reportByDate.set(String(r.date).slice(0, 10), r);
 
   const pad = (n: number) => String(n).padStart(2, '0');
   const days: any[] = [];
   for (let day = 1; day <= lastDay; day++) {
     const date = `${year}-${pad(month)}-${pad(day)}`;
     const plan = planByDate.get(date);
-    const rows = attByDate.get(date) ?? [];
-    const checkIns = rows.filter((r) => r.login_time != null).length;
-    const checkOuts = rows.filter((r) => r.logout_time != null).length;
-    let actualHours = 0;
-    let overtimeHours = 0;
-    let pauseMinutes = 0;
-    for (const r of rows) {
-      const pause = Number(r.pause_minutes ?? 0);
-      const stored = r.working_hours != null ? Number(r.working_hours) : null;
-      const computed = r.login_time && r.logout_time
-        ? Math.max(0, Math.round(((new Date(r.logout_time).getTime() - new Date(r.login_time).getTime()) / 3600000 - pause / 60) * 100) / 100)
-        : 0;
-      actualHours += stored ?? computed;
-      overtimeHours += Number(r.overtime_hours ?? 0);
-      pauseMinutes += pause;
-    }
+    const report = reportByDate.get(date);
     days.push({
       date,
       planned: {
         text: plan?.planned_work ?? null,
+        status: plan?.status ?? null,
+        submittedAt: plan?.submitted_at ?? null,
         items: plan ? (itemsByPlan.get(plan.id) ?? []).map((it) => ({
           pointNumber: it.point_number,
           text: it.item_text,
@@ -131,12 +110,14 @@ async function buildPlanVsProgress(userId: string, year: number, month: number) 
         })) : [],
       },
       progress: {
-        actualHours: Math.round(actualHours * 100) / 100,
-        overtimeHours: Math.round(overtimeHours * 100) / 100,
-        extraWorkHours: Math.round((extraByDate.get(date) ?? 0) * 100) / 100,
-        checkIns,
-        checkOuts,
-        pauseMinutes: Math.round(pauseMinutes * 100) / 100,
+        reportId: report?.id ?? null,
+        workCompletedToday: report?.work_completed_today ?? null,
+        currentProgress: report?.current_progress ?? null,
+        pendingWork: report?.pending_work ?? null,
+        blockers: report?.blockers ?? null,
+        tomorrowPlan: report?.tomorrow_plan ?? null,
+        status: report?.status ?? null,
+        submittedAt: report?.submitted_at ?? null,
       },
     });
   }
@@ -145,12 +126,38 @@ async function buildPlanVsProgress(userId: string, year: number, month: number) 
 
 async function buildPerformance(userId: string, formData: Record<string, any> | null, year: number, month: number) {
   const { start, endExclusive } = monthRange(year, month);
-  const ratings = formData?.works?.ratings ?? {};
+  const workRatings: any[] = Array.isArray(formData?.works?.workRatings) ? formData.works.workRatings : [];
+
+  // Average each A-H criterion across the rated works, and keep the per-work
+  // totals (8 criteria x 10 = 80 max) so the summary can show the full grid.
+  const sums: Record<string, { total: number; count: number }> = {};
+  for (const letter of Object.keys(WORKS_LABELS)) sums[letter] = { total: 0, count: 0 };
+  for (const entry of workRatings) {
+    for (const letter of Object.keys(WORKS_LABELS)) {
+      const v = entry?.ratings?.[letter];
+      if (typeof v === 'number') {
+        sums[letter]!.total += v;
+        sums[letter]!.count += 1;
+      }
+    }
+  }
   const works = Object.entries(WORKS_LABELS).map(([letter, label]) => ({
     letter,
     label,
-    rating: typeof ratings[letter] === 'number' ? ratings[letter] : null,
+    rating: sums[letter]!.count > 0 ? Math.round((sums[letter]!.total / sums[letter]!.count) * 10) / 10 : null,
   }));
+
+  const ratedWorks = workRatings.map((entry: any) => {
+    const values = Object.values(entry?.ratings ?? {}).filter((v): v is number => typeof v === 'number');
+    const total = values.reduce((a, b) => a + b, 0);
+    return {
+      work: entry?.work ?? '',
+      ratings: entry?.ratings ?? {},
+      total,
+      max: 80,
+      percent: Math.round((total / 80) * 1000) / 10,
+    };
+  });
 
   // Auto-pick the "best 2-5 works" from tasks assigned to (or created by) the
   // employee in the period, preferring completed and higher-effort tasks.
@@ -170,6 +177,7 @@ async function buildPerformance(userId: string, formData: Record<string, any> | 
 
   return {
     works,
+    ratedWorks,
     bestWorks: tasks.map((t) => ({
       title: t.title,
       status: t.status,
@@ -183,6 +191,7 @@ async function buildPerformance(userId: string, formData: Record<string, any> | 
     nextStrategy: formData?.works?.nextStrategy ?? null,
     restrictions: formData?.works?.restrictions ?? '',
     trainingSuggestions: formData?.works?.trainingSuggestions ?? '',
+    teamMateOrder: formData?.works?.teamMateOrder ?? [],
   };
 }
 
@@ -214,7 +223,7 @@ export class AppraisalsService {
     const existing = await db.prepare('SELECT id FROM appraisal_forms WHERE user_id = ? AND year = ? AND month = ?').get(userId, year, month);
     if (existing) throw new AppError(409, 'An appraisal already exists for this month');
 
-    const user = await db.prepare('SELECT first_name, last_name, designation, qualification FROM users WHERE id = ?').get(userId) as any;
+    const user = await db.prepare('SELECT first_name, last_name, designation, qualification, joining_date FROM users WHERE id = ?').get(userId) as any;
     if (!user) throw new AppError(404, 'User not found');
 
     const data: Record<string, any> = {};
@@ -230,6 +239,7 @@ export class AppraisalsService {
         designation: user.designation ?? '',
         grade: '',
         qualification: user.qualification ?? '',
+        joiningDate: user.joining_date ? String(user.joining_date).slice(0, 10) : '',
       };
     }
     // Leave figures live in the database (leaves table) - snapshot them into the

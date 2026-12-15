@@ -3,8 +3,9 @@ import { useAuth } from '@/context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
 import { statusColor, formatHoursAsDuration, formatOvertimeHours } from '@/lib/utils';
-import { useState } from 'react';
-import { Plus, Loader2 } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Plus, Loader2, ArrowUp, ArrowDown, X, Trash2 } from 'lucide-react';
 import Modal from '@/components/Modal';
 
 const WORK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
@@ -56,9 +57,41 @@ const LIST_LABELS = [
   'New enquiry / client created by you',
 ] as const;
 
+const inputCls = 'w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-violet-500';
+const smallNumCls = 'w-full rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white text-center';
+
+const emptyRatings = () => Object.fromEntries(WORK_LETTERS.map((L) => [L, null])) as Record<string, number | null>;
+
+function worksStats(ratings: any) {
+  const values = WORK_LETTERS.map((L) => ratings?.[L]).filter((v): v is number => typeof v === 'number');
+  const total = values.reduce((a, b) => a + b, 0);
+  return { total, max: 80, percent: Math.round((total / 80) * 1000) / 10 };
+}
+
 function disp(value: any): string {
   if (value === null || value === undefined || value === '') return '—';
   return String(value);
+}
+
+function formatMinutes(minutes: number | null | undefined): string {
+  const m = Number(minutes) || 0;
+  if (m <= 0) return '0m';
+  const h = Math.floor(m / 60);
+  const min = Math.round(m % 60);
+  if (h === 0) return `${Math.round(m)}m`;
+  if (min === 0) return `${h}h`;
+  return `${h}h ${min}m`;
+}
+
+function dateLabel(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  if (isNaN(d.getTime())) return date;
+  return d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' });
+}
+
+function isWeekend(date: string): boolean {
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+  return day === 0 || day === 6;
 }
 
 function setFormValueAt(prev: any, path: any[], value: any): any {
@@ -74,34 +107,55 @@ function setFormValueAt(prev: any, path: any[], value: any): any {
 }
 
 function buildAppraisalFormValues(employee: any, form: any): any {
-  if (form?.data) {
-    return JSON.parse(JSON.stringify(form.data));
-  }
   const empInfo = employee?.employee ?? employee ?? {};
-  return {
+  const bestWorks = ((employee?.performance?.bestWorks ?? []) as any[]).map((b: any) => b?.title).filter((t: any) => !!t).slice(0, 5);
+  const base: any = {
     employee_data: {
       name: `${empInfo?.firstName ?? ''} ${empInfo?.lastName ?? ''}`.trim(),
       designation: empInfo?.designation ?? '',
       grade: '',
       qualification: empInfo?.qualification ?? '',
+      joiningDate: '',
     },
     works: {
-      ratings: Object.fromEntries(WORK_LETTERS.map((L) => [L, null])),
-      works: ((employee?.performance?.bestWorks ?? []) as any[]).map((b: any) => b?.title).filter((t: any) => !!t).slice(0, 5),
+      workRatings: bestWorks.length > 0
+        ? bestWorks.map((title: string) => ({ work: title, ratings: emptyRatings() }))
+        : [{ work: '', ratings: emptyRatings() }],
       restrictions: '',
       trainingSuggestions: '',
       nextWorkPlan: '',
       nextStrategy: '',
+      teamMateOrder: [],
     },
     competencies: {
       items: COMPETENCY_LABELS.map((label) => ({ label, selfAppraisal: 0, officerComment: '' })),
       overall: null,
       overallComment: '',
     },
-    proposal_report: { items: PROPOSAL_ITEM_DEFS.map((it) => ({ ...it, done: false, withinTime: null })) },
+    proposal_report: { items: PROPOSAL_ITEM_DEFS.map((it) => ({ ...it, done: false, withinTime: null, timeLine: '' })) },
     lists: { entries: LIST_LABELS.map(() => ({ from: '', to: '' })) },
     punctuality: { status: '', bottomLineImprovement: '' },
     signatures: { employee: '', immediateSuperior: '' },
+  };
+  if (!form?.data) return base;
+
+  // Merge stored sections over the defaults so older payloads missing newer
+  // fields still render every input.
+  const d = JSON.parse(JSON.stringify(form.data));
+  return {
+    ...base,
+    ...d,
+    employee_data: { ...base.employee_data, ...(d.employee_data ?? {}) },
+    works: { ...base.works, ...(d.works ?? {}) },
+    competencies: {
+      ...base.competencies,
+      ...(d.competencies ?? {}),
+      items: Array.isArray(d.competencies?.items) && d.competencies.items.length > 0 ? d.competencies.items : base.competencies.items,
+    },
+    proposal_report: { ...base.proposal_report, ...(d.proposal_report ?? {}) },
+    lists: { ...base.lists, ...(d.lists ?? {}) },
+    punctuality: { ...base.punctuality, ...(d.punctuality ?? {}) },
+    signatures: { ...base.signatures, ...(d.signatures ?? {}) },
   };
 }
 
@@ -116,8 +170,20 @@ function normalizeRatings(r: any): any {
 
 function buildAppraisalData(values: any): any {
   const data: any = {};
-  if (values?.employee_data) data.employee_data = values.employee_data;
-  if (values?.works) data.works = { ...values.works, works: (values.works.works ?? []).slice(0, 5), ratings: normalizeRatings(values.works.ratings) };
+  if (values?.employee_data) data.employee_data = { ...values.employee_data };
+  if (values?.works) {
+    data.works = {
+      workRatings: (values.works.workRatings ?? [])
+        .filter((w: any) => String(w?.work ?? '').trim().length > 0)
+        .slice(0, 5)
+        .map((w: any) => ({ work: String(w.work).trim(), ratings: normalizeRatings(w.ratings) })),
+      restrictions: values.works.restrictions ?? '',
+      trainingSuggestions: values.works.trainingSuggestions ?? '',
+      nextWorkPlan: values.works.nextWorkPlan ?? '',
+      nextStrategy: values.works.nextStrategy ?? '',
+      teamMateOrder: (values.works.teamMateOrder ?? []).filter(Boolean),
+    };
+  }
   if (values?.competencies) {
     data.competencies = {
       items: (values.competencies.items ?? []).map((c: any) => ({ label: c?.label ?? '', selfAppraisal: Number(c?.selfAppraisal ?? 0), officerComment: c?.officerComment ?? '' })),
@@ -132,6 +198,7 @@ function buildAppraisalData(values: any): any {
         label: it?.label ?? '',
         done: !!it?.done,
         withinTime: it?.withinTime === true || it?.withinTime === 'yes' ? true : it?.withinTime === false || it?.withinTime === 'no' ? false : null,
+        timeLine: it?.timeLine ?? '',
       })),
     };
   }
@@ -150,68 +217,6 @@ function StatusBadge({ status }: { status: any }) {
   );
 }
 
-function PlanProgressCell({ progress }: { progress: any }) {
-  const p = progress ?? {};
-  const parts: string[] = [];
-  if (p.actualHours != null) parts.push(`Actual: ${disp(p.actualHours)}h`);
-  if (p.overtimeHours != null) parts.push(`Overtime: ${disp(p.overtimeHours)}h`);
-  if (p.extraWorkHours != null) parts.push(`Extra work: ${disp(p.extraWorkHours)}h`);
-  if (p.checkIns != null) parts.push(`Check-ins: ${disp(p.checkIns)}`);
-  if (p.checkOuts != null) parts.push(`Check-outs: ${disp(p.checkOuts)}`);
-  if (p.pauseMinutes != null) parts.push(`Pause: ${disp(p.pauseMinutes)} min`);
-  if (parts.length === 0) return <span className="text-slate-500">—</span>;
-  return <span className="text-slate-400">{parts.join(' · ')}</span>;
-}
-
-function PlanVsProgressTable({ planVsProgress }: { planVsProgress: any }) {
-  const rows = Array.isArray(planVsProgress) ? planVsProgress : [];
-  if (rows.length === 0) return <p className="text-sm text-slate-500">No work plan vs progress data</p>;
-  return (
-    <div className="overflow-x-auto rounded-xl border border-slate-800">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="text-left text-xs text-slate-500 border-b border-slate-800 bg-slate-900/50">
-            <th className="px-4 py-2 font-medium">Date</th>
-            <th className="px-4 py-2 font-medium">Work Plan</th>
-            <th className="px-4 py-2 font-medium">Work Progress</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row: any, i: number) => {
-            const planned = row?.planned ?? {};
-            const items = Array.isArray(planned?.items) ? planned.items : [];
-            return (
-              <tr key={row?.date ?? i} className="border-b border-slate-800/60">
-                <td className="px-4 py-2 text-slate-300 whitespace-nowrap">{row?.date}</td>
-                <td className="px-4 py-2 text-slate-300">
-                  {planned?.text ? <p className="text-white">{planned.text}</p> : null}
-                  {items.map((it: any, j: number) => (
-                    <p key={it?.pointNumber ?? j} className="text-xs text-slate-400">
-                      {`${it?.pointNumber ?? j}. ${it?.text ?? ''}`}
-                      {it?.estimatedHours != null ? ` (~${it.estimatedHours}h)` : ''}
-                    </p>
-                  ))}
-                </td>
-                <td className="px-4 py-2 text-slate-300"><PlanProgressCell progress={row?.progress} /></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function formatMinutes(minutes: number | null | undefined): string {
-  const m = Number(minutes) || 0;
-  if (m <= 0) return '0m';
-  const h = Math.floor(m / 60);
-  const min = Math.round(m % 60);
-  if (h === 0) return `${Math.round(m)}m`;
-  if (min === 0) return `${h}h`;
-  return `${h}h ${min}m`;
-}
-
 function SummaryTile({ label, value, valueClass = 'text-white' }: { label: string; value: string; valueClass?: string }) {
   return (
     <div className="bg-slate-800 rounded-xl p-3">
@@ -220,6 +225,113 @@ function SummaryTile({ label, value, valueClass = 'text-white' }: { label: strin
     </div>
   );
 }
+
+// ---- Work plan vs work progress (plans module vs reports module) ----
+
+function PlanCell({ planned }: { planned: any }) {
+  const p = planned ?? {};
+  const items = Array.isArray(p.items) ? p.items : [];
+  if (!p.text && items.length === 0) return <span className="text-xs text-slate-600">No work plan</span>;
+  return (
+    <div className="space-y-1">
+      {p.status ? <StatusBadge status={p.status} /> : null}
+      {p.text ? <p className="text-white whitespace-pre-wrap">{p.text}</p> : null}
+      {items.map((it: any, j: number) => (
+        <p key={it?.pointNumber ?? j} className="text-xs text-slate-400 flex items-center gap-2 flex-wrap">
+          <span className="font-mono text-slate-500">{it?.pointNumber ?? j}.</span>
+          <span className="text-slate-300">{it?.text ?? ''}</span>
+          {it?.priority ? <span className={`inline-flex px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold border ${statusColor(it.priority)}`}>{it.priority}</span> : null}
+          {it?.estimatedHours != null ? <span className="text-slate-500">~{it.estimatedHours}h</span> : null}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function ProgressCell({ progress }: { progress: any }) {
+  const p = progress ?? {};
+  if (!p.reportId) return <span className="text-xs text-slate-600">No work progress</span>;
+  const pct = typeof p.currentProgress === 'number' ? Math.max(0, Math.min(100, p.currentProgress)) : null;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2 flex-wrap">
+        {p.status ? <StatusBadge status={p.status} /> : null}
+        {pct != null ? (
+          <span className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="h-1.5 flex-1 max-w-[140px] rounded-full bg-slate-800 overflow-hidden">
+              <span className="block h-full rounded-full bg-violet-500" style={{ width: `${pct}%` }} />
+            </span>
+            <span className="text-xs text-slate-300">{pct}%</span>
+          </span>
+        ) : null}
+      </div>
+      {p.workCompletedToday ? <p className="text-white whitespace-pre-wrap">{p.workCompletedToday}</p> : null}
+      {p.pendingWork ? <p className="text-xs text-amber-300/90">Pending: {p.pendingWork}</p> : null}
+      {p.blockers ? <p className="text-xs text-rose-400">Blockers: {p.blockers}</p> : null}
+      {p.tomorrowPlan ? <p className="text-xs text-slate-400">Tomorrow: {p.tomorrowPlan}</p> : null}
+    </div>
+  );
+}
+
+function PlanVsProgressSection({ planVsProgress }: { planVsProgress: any }) {
+  const rows = Array.isArray(planVsProgress) ? planVsProgress : [];
+  const planDays = rows.filter((r: any) => r?.planned?.text || (r?.planned?.items ?? []).length > 0).length;
+  const reportDays = rows.filter((r: any) => r?.progress?.reportId).length;
+  const progressValues = rows.filter((r: any) => typeof r?.progress?.currentProgress === 'number').map((r: any) => r.progress.currentProgress as number);
+  const avgProgress = progressValues.length > 0 ? Math.round(progressValues.reduce((a, b) => a + b, 0) / progressValues.length) : null;
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-3 gap-3">
+        <SummaryTile label="Days with work plan" value={String(planDays)} />
+        <SummaryTile label="Days with work progress" value={String(reportDays)} />
+        <SummaryTile label="Average progress" value={avgProgress != null ? `${avgProgress}%` : '—'} />
+      </div>
+
+      <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0">
+            <tr className="text-left text-xs text-slate-500 border-b border-slate-800 bg-slate-900">
+              <th className="px-4 py-2 font-medium w-28">Date</th>
+              <th className="px-4 py-2 font-medium">Work Plan</th>
+              <th className="px-4 py-2 font-medium">Work Progress</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row: any, i: number) => (
+              <tr key={row?.date ?? i} className={`border-b border-slate-800/60 align-top ${isWeekend(row?.date) ? 'bg-slate-900/40' : ''}`}>
+                <td className="px-4 py-2 text-slate-300 whitespace-nowrap">{dateLabel(row?.date)}</td>
+                <td className="px-4 py-2 text-slate-300"><PlanCell planned={row?.planned} /></td>
+                <td className="px-4 py-2 text-slate-300"><ProgressCell progress={row?.progress} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="md:hidden space-y-2">
+        {rows.map((row: any, i: number) => (
+          <div key={row?.date ?? i} className={`rounded-xl border border-slate-800 p-3 space-y-2 ${isWeekend(row?.date) ? 'bg-slate-900/40' : ''}`}>
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-white">{dateLabel(row?.date)}</span>
+              {isWeekend(row?.date) ? <span className="text-[10px] uppercase text-slate-500">Weekend</span> : null}
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Work Plan</p>
+              <PlanCell planned={row?.planned} />
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Work Progress</p>
+              <ProgressCell progress={row?.progress} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---- Attendance / leave ----
 
 function AttendanceSummary({ attendance, todayWorkMinutes }: { attendance: any; todayWorkMinutes?: number }) {
   const a = attendance ?? {};
@@ -274,30 +386,47 @@ function LeaveStatus({ leave }: { leave: any }) {
   );
 }
 
+// ---- Performance ----
+
 function Performance({ performance }: { performance: any }) {
   const p = performance ?? {};
   const works = Array.isArray(p?.works) ? p.works : [];
+  const ratedWorks = Array.isArray(p?.ratedWorks) ? p.ratedWorks : [];
   const bestWorks = Array.isArray(p?.bestWorks) ? p.bestWorks : [];
   const competencies = Array.isArray(p?.competencies) ? p.competencies : [];
+  const teamMateOrder = Array.isArray(p?.teamMateOrder) ? p.teamMateOrder : [];
   return (
     <div className="space-y-4">
       <div>
-        <p className="text-sm font-semibold text-white mb-2">Work Ratings</p>
+        <p className="text-sm font-semibold text-white mb-2">Work Ratings (average across works)</p>
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
           {WORK_LETTERS.map((L) => {
             const w = works.find((x: any) => x?.letter === L);
             return (
-              <div key={L} className="bg-slate-800/50 border border-slate-800 rounded-xl p-2 text-center">
+              <div key={L} className="bg-slate-800/50 border border-slate-800 rounded-xl p-2 text-center" title={WORK_LABELS[L]}>
                 <p className="text-sm font-bold text-white">{L}</p>
-                <p className="text-[10px] text-slate-500">{WORK_LABELS[L]}</p>
+                <p className="text-[10px] text-slate-500 leading-tight">{WORK_LABELS[L]}</p>
                 <p className="text-xs text-slate-300 mt-1">{disp(w?.rating)}</p>
               </div>
             );
           })}
         </div>
       </div>
+      {ratedWorks.length > 0 ? (
+        <div>
+          <p className="text-sm font-semibold text-white mb-2">Works Rating Detail</p>
+          <ul className="space-y-1">
+            {ratedWorks.map((w: any, i: number) => (
+              <li key={i} className="flex items-center justify-between gap-2 text-sm">
+                <span className="text-slate-300">{disp(w?.work)}</span>
+                <span className="text-xs text-slate-500 flex-shrink-0">{w?.total} / {w?.max} · {w?.percent}%</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div>
-        <p className="text-sm font-semibold text-white mb-2">Best Works</p>
+        <p className="text-sm font-semibold text-white mb-2">Best Works (from tasks)</p>
         {bestWorks.length === 0 ? <p className="text-sm text-slate-500">No best works</p> : (
           <ul className="space-y-1">
             {bestWorks.map((b: any, i: number) => (
@@ -322,7 +451,7 @@ function Performance({ performance }: { performance: any }) {
               <li key={c?.label ?? i} className="text-sm">
                 <span className="text-slate-200">{c?.label}</span>
                 <span className="text-slate-500"> — self: {c?.selfAppraisal != null ? `${c.selfAppraisal}%` : '—'}</span>
-                {c?.officerComment ? <span className="text-slate-400 text-xs"> {c.officerComment}</span> : null}
+                {c?.officerComment ? <span className="text-slate-400 text-xs"> · Officer: {c.officerComment}</span> : null}
               </li>
             ))}
           </ul>
@@ -333,6 +462,7 @@ function Performance({ performance }: { performance: any }) {
           <p>Next Strategy: {disp(p?.nextStrategy)}</p>
           <p>Restrictions: {disp(p?.restrictions)}</p>
           <p>Training Suggestions: {disp(p?.trainingSuggestions)}</p>
+          <p>Team Mate Order: {teamMateOrder.length > 0 ? teamMateOrder.join(' → ') : '—'}</p>
         </div>
       </div>
     </div>
@@ -374,8 +504,32 @@ function AppraisalReviewControls({ form, onReview, pending }: { form: any; onRev
         <option value="approved">Approve</option>
         <option value="rejected">Reject</option>
       </select>
-      <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Review comment" className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white" />
+      <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={status === 'rejected' ? 'Rejection reason (required)' : 'Review comment'} className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white" />
       <button onClick={() => onReview({ id: form.id, status, reviewComment: comment.trim() || undefined })} disabled={pending} className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-medium transition disabled:opacity-50">Review</button>
+    </div>
+  );
+}
+
+// ---- Self-appraisal form ----
+
+function SectionCard({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900/40 p-4 space-y-4">
+      <div>
+        <h3 className="text-sm font-semibold text-white">{title}</h3>
+        {subtitle ? <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Field({ label, hint, children, className = '' }: { label: string; hint?: string; children: ReactNode; className?: string }) {
+  return (
+    <div className={className}>
+      <label className="block text-[11px] font-medium text-slate-400 mb-1 uppercase tracking-wide">{label}</label>
+      {children}
+      {hint ? <p className="text-[11px] text-slate-500 mt-1">{hint}</p> : null}
     </div>
   );
 }
@@ -389,125 +543,195 @@ interface AppraisalFormModalProps {
 }
 
 function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }: AppraisalFormModalProps) {
+  const [newMate, setNewMate] = useState('');
+  const workRatings: any[] = values?.works?.workRatings ?? [];
+  const teamMateOrder: string[] = values?.works?.teamMateOrder ?? [];
+
+  const addWork = () => {
+    if (workRatings.length >= 5) return;
+    setValue(['works', 'workRatings'], [...workRatings, { work: '', ratings: emptyRatings() }]);
+  };
+  const removeWork = (i: number) => setValue(['works', 'workRatings'], workRatings.filter((_: any, idx: number) => idx !== i));
+
+  const addMate = () => {
+    const name = newMate.trim();
+    if (!name) return;
+    setValue(['works', 'teamMateOrder'], [...teamMateOrder, name]);
+    setNewMate('');
+  };
+  const moveMate = (i: number, dir: number) => {
+    const j = i + dir;
+    if (j < 0 || j >= teamMateOrder.length) return;
+    const next = [...teamMateOrder];
+    [next[i], next[j]] = [next[j]!, next[i]!];
+    setValue(['works', 'teamMateOrder'], next);
+  };
+  const removeMate = (i: number) => setValue(['works', 'teamMateOrder'], teamMateOrder.filter((_: string, idx: number) => idx !== i));
+
   return (
-    <Modal open={true} onClose={onClose} title="New Appraisal" maxWidth="max-w-2xl">
-      <div className="space-y-5">
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Employee Data</label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm text-slate-300 mb-1">Name</label>
-              <input value={values?.employee_data?.name ?? ''} onChange={(e) => setValue(['employee_data', 'name'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+    <Modal open={true} onClose={onClose} title="Self Appraisal" maxWidth="max-w-3xl">
+      <div className="space-y-4">
+        <div className="max-h-[65vh] overflow-y-auto space-y-4 pr-1">
+          <SectionCard title="Employee Data" subtitle="To be submitted on the 1st day of each month.">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Name">
+                <input className={inputCls} value={values?.employee_data?.name ?? ''} onChange={(e) => setValue(['employee_data', 'name'], e.target.value)} />
+              </Field>
+              <Field label="Designation">
+                <input className={inputCls} value={values?.employee_data?.designation ?? ''} onChange={(e) => setValue(['employee_data', 'designation'], e.target.value)} />
+              </Field>
+              <Field label="Grade w.e.f.">
+                <input className={inputCls} value={values?.employee_data?.grade ?? ''} onChange={(e) => setValue(['employee_data', 'grade'], e.target.value)} />
+              </Field>
+              <Field label="Qualification">
+                <input className={inputCls} value={values?.employee_data?.qualification ?? ''} onChange={(e) => setValue(['employee_data', 'qualification'], e.target.value)} />
+              </Field>
+              <Field label="D.O.J. (Date of Joining)">
+                <input type="date" className={inputCls} value={values?.employee_data?.joiningDate ?? ''} onChange={(e) => setValue(['employee_data', 'joiningDate'], e.target.value)} />
+              </Field>
             </div>
-            <div>
-              <label className="block text-sm text-slate-300 mb-1">Designation</label>
-              <input value={values?.employee_data?.designation ?? ''} onChange={(e) => setValue(['employee_data', 'designation'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+          </SectionCard>
+
+          <SectionCard title="Self Appraisal — Works Rating" subtitle="List the works (best 2-5) handled during the period and rate each from 1 (low) to 10 (high) for A to H.">
+            <div className="space-y-3">
+              {workRatings.map((entry: any, i: number) => {
+                const stats = worksStats(entry?.ratings);
+                return (
+                  <div key={i} className="rounded-xl border border-slate-800 p-3 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-400 w-14 flex-shrink-0">Work {i + 1}</span>
+                      <input className={inputCls} placeholder="Work name (suggested from your tasks this month)" value={entry?.work ?? ''} onChange={(e) => setValue(['works', 'workRatings', i, 'work'], e.target.value)} />
+                      <button type="button" onClick={() => removeWork(i)} className="text-slate-500 hover:text-rose-400 p-1 flex-shrink-0" title="Remove work"><Trash2 className="h-4 w-4" /></button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                      {WORK_LETTERS.map((L) => (
+                        <div key={L} title={WORK_LABELS[L]}>
+                          <label className="block text-[10px] text-slate-500 truncate">{L}. {WORK_LABELS[L]}</label>
+                          <input type="number" min={1} max={10} placeholder="—" value={entry?.ratings?.[L] ?? ''} onChange={(e) => setValue(['works', 'workRatings', i, 'ratings', L], e.target.value === '' ? null : Number(e.target.value))} className={smallNumCls} />
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-xs text-slate-400">Total: <span className="text-white font-semibold">{stats.total}</span> / {stats.max} · <span className="text-white font-semibold">{stats.percent}%</span></p>
+                  </div>
+                );
+              })}
+              <button type="button" onClick={addWork} disabled={workRatings.length >= 5} className="flex items-center gap-1.5 text-xs font-medium text-violet-400 hover:text-violet-300 disabled:opacity-40 disabled:cursor-not-allowed"><Plus className="h-3.5 w-3.5" />Add work ({workRatings.length}/5)</button>
             </div>
-            <div>
-              <label className="block text-sm text-slate-300 mb-1">Grade</label>
-              <input value={values?.employee_data?.grade ?? ''} onChange={(e) => setValue(['employee_data', 'grade'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Factors restricting performance">
+                <textarea rows={2} className={inputCls} value={values?.works?.restrictions ?? ''} onChange={(e) => setValue(['works', 'restrictions'], e.target.value)} />
+              </Field>
+              <Field label="Training / guidance / input suggestions">
+                <textarea rows={2} className={inputCls} value={values?.works?.trainingSuggestions ?? ''} onChange={(e) => setValue(['works', 'trainingSuggestions'], e.target.value)} />
+              </Field>
+              <Field label="Your work plan for the next month">
+                <textarea rows={2} className={inputCls} value={values?.works?.nextWorkPlan ?? ''} onChange={(e) => setValue(['works', 'nextWorkPlan'], e.target.value)} />
+              </Field>
+              <Field label="Strategy for the next two months (business growth)">
+                <textarea rows={2} className={inputCls} value={values?.works?.nextStrategy ?? ''} onChange={(e) => setValue(['works', 'nextStrategy'], e.target.value)} />
+              </Field>
             </div>
-            <div>
-              <label className="block text-sm text-slate-300 mb-1">Qualification</label>
-              <input value={values?.employee_data?.qualification ?? ''} onChange={(e) => setValue(['employee_data', 'qualification'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+          </SectionCard>
+
+          <SectionCard title="Functional Competencies" subtitle="Self-appraisal percentage per competency; the Reporting Officer adds the comments.">
+            <div className="hidden sm:grid grid-cols-[1fr_90px_1fr] gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+              <span>Competency</span><span>Self %</span><span>Reporting Officer's comment</span>
             </div>
-          </div>
-        </div>
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Works (one per line)</label>
-          <textarea rows={4} value={Array.isArray(values?.works?.works) ? values.works.works.join('\n') : ''} onChange={(e) => setValue(['works', 'works'], e.target.value.split(/\r?\n/).map((s: string) => s.trim()).filter((s: string) => s !== ''))} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white font-mono" />
-          <div className="grid grid-cols-4 gap-2 mt-2">
-            {WORK_LETTERS.map((L) => (
-              <div key={L} className="flex items-center gap-2">
-                <span className="text-sm text-slate-300 w-8">{L}</span>
-                <input type="number" min={1} max={10} placeholder="—" value={values?.works?.ratings?.[L] ?? ''} onChange={(e) => setValue(['works', 'ratings', L], e.target.value === '' ? null : Number(e.target.value))} className="w-16 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white" />
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Restrictions</label>
-            <input value={values?.works?.restrictions ?? ''} onChange={(e) => setValue(['works', 'restrictions'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Training Suggestions</label>
-            <input value={values?.works?.trainingSuggestions ?? ''} onChange={(e) => setValue(['works', 'trainingSuggestions'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Next Work Plan</label>
-            <input value={values?.works?.nextWorkPlan ?? ''} onChange={(e) => setValue(['works', 'nextWorkPlan'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Next Strategy</label>
-            <input value={values?.works?.nextStrategy ?? ''} onChange={(e) => setValue(['works', 'nextStrategy'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-        </div>
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Functional Competencies</label>
-          <div className="space-y-2">
             {(values?.competencies?.items ?? []).map((c: any, i: number) => (
-              <div key={i} className="flex items-center gap-2">
-                <input value={c?.label ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'label'], e.target.value)} className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-                <input type="number" min={0} max={100} value={c?.selfAppraisal ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'selfAppraisal'], e.target.value === '' ? null : Number(e.target.value))} className="w-20 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white" />
-                <input value={c?.officerComment ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'officerComment'], e.target.value)} className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+              <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_90px_1fr] gap-2 sm:items-center">
+                <span className="text-sm text-slate-200">{c?.label}</span>
+                <input type="number" min={0} max={100} className={smallNumCls} value={c?.selfAppraisal ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'selfAppraisal'], e.target.value === '' ? 0 : Number(e.target.value))} />
+                <input className={inputCls} placeholder="Officer's comment" value={c?.officerComment ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'officerComment'], e.target.value)} />
               </div>
             ))}
-          </div>
-          <div className="flex items-center gap-2 mt-2">
-            <span className="text-sm text-slate-300">Overall:</span>
-            <input type="number" min={0} max={100} value={values?.competencies?.overall ?? ''} onChange={(e) => setValue(['competencies', 'overall'], e.target.value === '' ? null : Number(e.target.value))} className="w-20 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Overall Comment</label>
-            <textarea rows={2} value={values?.competencies?.overallComment ?? ''} onChange={(e) => setValue(['competencies', 'overallComment'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_90px_1fr] gap-2 sm:items-center">
+              <span className="text-sm text-slate-200">Overall Rating</span>
+              <input type="number" min={0} max={100} className={smallNumCls} value={values?.competencies?.overall ?? ''} onChange={(e) => setValue(['competencies', 'overall'], e.target.value === '' ? null : Number(e.target.value))} />
+              <input className={inputCls} placeholder="Overall comment" value={values?.competencies?.overallComment ?? ''} onChange={(e) => setValue(['competencies', 'overallComment'], e.target.value)} />
+            </div>
+          </SectionCard>
+
+          <SectionCard title="Proposal / Report Checklist" subtitle="Mark what was done and whether it was within the time line.">
+            {(values?.proposal_report?.items ?? []).map((it: any, i: number) => (
+              <div key={i} className="grid grid-cols-1 sm:grid-cols-[auto_1fr_120px_140px] gap-2 sm:items-center">
+                <input type="checkbox" checked={!!it?.done} onChange={(e) => setValue(['proposal_report', 'items', i, 'done'], e.target.checked)} className="h-4 w-4 accent-violet-600" />
+                <span className="text-sm text-slate-300">{it?.label ?? ''}</span>
+                <select value={it?.withinTime === true ? 'yes' : it?.withinTime === false ? 'no' : ''} onChange={(e) => setValue(['proposal_report', 'items', i, 'withinTime'], e.target.value)} className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white">
+                  <option value="">Within time?</option>
+                  <option value="yes">Yes</option>
+                  <option value="no">No</option>
+                </select>
+                <input className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white" placeholder="Time line" value={it?.timeLine ?? ''} onChange={(e) => setValue(['proposal_report', 'items', i, 'timeLine'], e.target.value)} />
+              </div>
+            ))}
+          </SectionCard>
+
+          <SectionCard title="Last Month → Next Month" subtitle="Left column: what happened in the last month. Right column: what you will do in the next month.">
+            <div className="hidden sm:grid grid-cols-[150px_1fr_1fr] gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+              <span /><span>In last month</span><span>For the next month</span>
+            </div>
+            {(values?.lists?.entries ?? []).map((e: any, i: number) => (
+              <div key={i} className="grid grid-cols-1 sm:grid-cols-[150px_1fr_1fr] gap-2 sm:items-center">
+                <span className="text-xs text-slate-400">{LIST_LABELS[i] ?? `Item ${i + 1}`}</span>
+                <input className={inputCls} value={e?.from ?? ''} onChange={(ev) => setValue(['lists', 'entries', i, 'from'], ev.target.value)} />
+                <input className={inputCls} value={e?.to ?? ''} onChange={(ev) => setValue(['lists', 'entries', i, 'to'], ev.target.value)} />
+              </div>
+            ))}
+          </SectionCard>
+
+          <SectionCard title="Punctuality & Team">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Status of punctuality">
+                <select value={values?.punctuality?.status ?? ''} onChange={(e) => setValue(['punctuality', 'status'], e.target.value)} className={inputCls}>
+                  <option value="">Select…</option>
+                  <option value="on_time">On time</option>
+                  <option value="late">Late</option>
+                  <option value="absent">Absent</option>
+                </select>
+              </Field>
+              <Field label="How the bottom line's performance can be improved">
+                <input className={inputCls} value={values?.punctuality?.bottomLineImprovement ?? ''} onChange={(e) => setValue(['punctuality', 'bottomLineImprovement'], e.target.value)} />
+              </Field>
+            </div>
+            <Field label="Team mates in order of performance" hint="Position 1 is the best performer.">
+              <div className="flex gap-2">
+                <input className={inputCls} placeholder="Team mate name" value={newMate} onChange={(e) => setNewMate(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addMate(); } }} />
+                <button type="button" onClick={addMate} className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 text-xs font-medium">Add</button>
+              </div>
+            </Field>
+            {teamMateOrder.length > 0 ? (
+              <ol className="space-y-1">
+                {teamMateOrder.map((m, i) => (
+                  <li key={`${m}-${i}`} className="flex items-center gap-2 text-sm text-slate-300">
+                    <span className="w-5 text-slate-500">{i + 1}.</span>
+                    <span className="flex-1">{m}</span>
+                    <button type="button" disabled={i === 0} onClick={() => moveMate(i, -1)} className="text-slate-500 hover:text-white disabled:opacity-30 p-1"><ArrowUp className="h-3.5 w-3.5" /></button>
+                    <button type="button" disabled={i === teamMateOrder.length - 1} onClick={() => moveMate(i, 1)} className="text-slate-500 hover:text-white disabled:opacity-30 p-1"><ArrowDown className="h-3.5 w-3.5" /></button>
+                    <button type="button" onClick={() => removeMate(i)} className="text-slate-500 hover:text-rose-400 p-1"><X className="h-3.5 w-3.5" /></button>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+          </SectionCard>
+
+          <SectionCard title="Signatures">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Employee">
+                <input className={inputCls} value={values?.signatures?.employee ?? ''} onChange={(e) => setValue(['signatures', 'employee'], e.target.value)} />
+              </Field>
+              <Field label="Immediate Superior">
+                <input className={inputCls} value={values?.signatures?.immediateSuperior ?? ''} onChange={(e) => setValue(['signatures', 'immediateSuperior'], e.target.value)} />
+              </Field>
+            </div>
+          </SectionCard>
         </div>
-        {(values?.proposal_report?.items ?? []).map((it: any, i: number) => (
-          <div key={i} className="flex items-center gap-2">
-            <input type="checkbox" checked={!!it?.done} onChange={(e) => setValue(['proposal_report', 'items', i, 'done'], e.target.checked)} className="h-4 w-4 accent-violet-600" />
-            <span className="text-sm text-slate-300 flex-1">{it?.label ?? ''}</span>
-            <select value={it?.withinTime === true ? 'yes' : it?.withinTime === false ? 'no' : ''} onChange={(e) => setValue(['proposal_report', 'items', i, 'withinTime'], e.target.value)} className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white">
-              <option value="">—</option>
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </select>
-          </div>
-        ))}
-        {(values?.lists?.entries ?? []).map((e: any, i: number) => (
-          <div key={i} className="flex items-center gap-2">
-            <span className="text-xs text-slate-500 w-40 flex-shrink-0">{LIST_LABELS[i] ?? `Item ${i + 1}`}</span>
-            <input value={e?.from ?? ''} onChange={(ev) => setValue(['lists', 'entries', i, 'from'], ev.target.value)} placeholder="Last month" className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-            <span className="text-slate-500 text-sm">to</span>
-            <input value={e?.to ?? ''} onChange={(ev) => setValue(['lists', 'entries', i, 'to'], ev.target.value)} placeholder="Next month" className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-        ))}
-        <div className="flex items-center gap-2">
-          <span className="text-sm text-slate-300">Punctuality:</span>
-          <select value={values?.punctuality?.status ?? ''} onChange={(e) => setValue(['punctuality', 'status'], e.target.value)} className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm text-white">
-            <option value="">—</option>
-            <option value="on_time">On time</option>
-            <option value="late">Late</option>
-            <option value="absent">Absent</option>
-          </select>
+
+        <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
+          <button type="button" onClick={onClose} className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2.5 text-sm font-medium transition">Cancel</button>
+          <button type="button" onClick={onSubmit} disabled={submitting} className="rounded-xl bg-violet-600 hover:bg-violet-700 text-white px-5 py-2.5 text-sm font-semibold transition disabled:opacity-50 flex items-center justify-center gap-2">
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}Save Appraisal
+          </button>
         </div>
-        <div>
-          <label className="block text-sm text-slate-300 mb-1">Bottom Line Improvement</label>
-          <input value={values?.punctuality?.bottomLineImprovement ?? ''} onChange={(e) => setValue(['punctuality', 'bottomLineImprovement'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Signature (Employee)</label>
-            <input value={values?.signatures?.employee ?? ''} onChange={(e) => setValue(['signatures', 'employee'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-300 mb-1">Signature (Immediate Superior)</label>
-            <input value={values?.signatures?.immediateSuperior ?? ''} onChange={(e) => setValue(['signatures', 'immediateSuperior'], e.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
-          </div>
-        </div>
-        <button onClick={onSubmit} disabled={submitting} className="w-full rounded-xl bg-violet-600 hover:bg-violet-700 text-white py-2.5 text-sm font-semibold transition disabled:opacity-50 flex items-center justify-center gap-2">
-          {submitting && <Loader2 className="h-4 w-4 animate-spin" />}Save Appraisal
-        </button>
       </div>
     </Modal>
   );
@@ -686,8 +910,14 @@ export default function AppraisalsPage() {
                     </div>
                   </div>
                   <div>
-                    <h4 className="text-sm font-semibold text-white mb-2">Work Plan vs Progress</h4>
-                    <PlanVsProgressTable planVsProgress={emp?.planVsProgress} />
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                      <h4 className="text-sm font-semibold text-white">Work Plan vs Progress</h4>
+                      <div className="flex gap-3 text-xs">
+                        <Link to="/plans" className="text-violet-400 hover:text-violet-300">Work Plans →</Link>
+                        <Link to="/reports" className="text-violet-400 hover:text-violet-300">Work Progress →</Link>
+                      </div>
+                    </div>
+                    <PlanVsProgressSection planVsProgress={emp?.planVsProgress} />
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Attendance Summary</h4>

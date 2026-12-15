@@ -6,14 +6,17 @@ const YEAR = 2026;
 const MONTH = 4;
 
 const fullData = {
-  employee_data: { name: 'Test Employee', designation: 'Developer', grade: 'A', qualification: 'B.Tech' },
+  employee_data: { name: 'Test Employee', designation: 'Developer', grade: 'A', qualification: 'B.Tech', joiningDate: '2025-01-06' },
   works: {
-    ratings: { A: 8, B: 7, C: 6, D: 5, E: 4, F: 3, G: 2, H: 1 },
-    works: ['First task', 'Second task', 'Third task'],
+    workRatings: [
+      { work: 'First task', ratings: { A: 8, B: 7, C: 6, D: 5, E: 4, F: 3, G: 2, H: 1 } },
+      { work: 'Second task', ratings: { A: 6, B: 6, C: 6, D: 6, E: 6, F: 6, G: 6, H: 6 } },
+    ],
     restrictions: 'None',
     trainingSuggestions: 'Attend a course',
     nextWorkPlan: 'Plan for next month',
     nextStrategy: 'Strategy for next month',
+    teamMateOrder: ['Second task', 'First task'],
   },
   competencies: {
     items: [
@@ -35,11 +38,11 @@ const fullData = {
   },
   proposal_report: {
     items: [
-      { key: 'prop_report', label: 'Property report', done: true, withinTime: true },
-      { key: 'review', label: 'Review', done: true, withinTime: false },
-      { key: 'field_measurement', label: 'Field measurement', done: false, withinTime: null },
-      { key: 'excel_development', label: 'Excel development', done: false, withinTime: null },
-      { key: 'payment_followup', label: 'Payment follow-up', done: false, withinTime: null },
+      { key: 'prop_report', label: 'Property report', done: true, withinTime: true, timeLine: '3 days' },
+      { key: 'review', label: 'Review', done: true, withinTime: false, timeLine: '1 week' },
+      { key: 'field_measurement', label: 'Field measurement', done: false, withinTime: null, timeLine: '' },
+      { key: 'excel_development', label: 'Excel development', done: false, withinTime: null, timeLine: '' },
+      { key: 'payment_followup', label: 'Payment follow-up', done: false, withinTime: null, timeLine: '' },
     ],
   },
   lists: {
@@ -96,6 +99,7 @@ describe('appraisal form lifecycle', () => {
       designation: '',
       grade: '',
       qualification: '',
+      joiningDate: '',
     });
     // Leave figures are snapshotted from the database, not typed by the employee.
     const ls = req.body.data.leave_status;
@@ -181,12 +185,19 @@ describe('appraisal form lifecycle', () => {
     const user = await createUser({ firstName: 'Summary', lastName: 'Person', password: 'Password123!' });
     const { token } = await loginAs(user.email, 'Password123!');
 
-    // A work plan for one April date so planVsProgress carries a planned structure.
+    // A work plan and a work report for one April date: planVsProgress must show
+    // both sides side by side, sourced from the plans and reports modules.
     const plan = await request(app)
       .post('/api/v1/plans')
       .set(authHeader(token))
       .send({ date: `${YEAR}-${String(MONTH).padStart(2, '0')}-15T00:00:00Z`, plannedWork: 'Appraisal plan line one\nAppraisal plan line two' });
     expect(plan.status).toBe(201);
+
+    const report = await request(app)
+      .post('/api/v1/reports')
+      .set(authHeader(token))
+      .send({ date: `${YEAR}-${String(MONTH).padStart(2, '0')}-15T00:00:00Z`, workCompletedToday: 'Finished the appraisal groundwork', currentProgress: 60, pendingWork: 'Remaining items', blockers: 'None', tomorrowPlan: 'Continue' });
+    expect(report.status).toBe(201);
 
     const create = await request(app)
       .post('/api/v1/appraisals')
@@ -205,13 +216,22 @@ describe('appraisal form lifecycle', () => {
     expect(emp.employee.id).toBe(user.id);
     expect(Array.isArray(emp.planVsProgress)).toBe(true);
     expect(emp.planVsProgress).toHaveLength(30); // April has 30 days
-    expect(emp.planVsProgress[0].planned).toEqual({ text: null, items: [] });
-    expect(emp.planVsProgress[0].progress).toEqual({ actualHours: 0, overtimeHours: 0, extraWorkHours: 0, checkIns: 0, checkOuts: 0, pauseMinutes: 0 });
+    expect(emp.planVsProgress[0].planned).toEqual({ text: null, status: null, submittedAt: null, items: [] });
+    expect(emp.planVsProgress[0].progress).toEqual({ reportId: null, workCompletedToday: null, currentProgress: null, pendingWork: null, blockers: null, tomorrowPlan: null, status: null, submittedAt: null });
     const plannedDay = emp.planVsProgress.find((d: any) => d.date === `${YEAR}-${String(MONTH).padStart(2, '0')}-15`);
     expect(plannedDay.planned.text).toBe('Appraisal plan line one\nAppraisal plan line two');
     expect(plannedDay.planned.items).toHaveLength(2);
+    expect(plannedDay.planned.status).toBeTruthy();
+    expect(plannedDay.progress.workCompletedToday).toBe('Finished the appraisal groundwork');
+    expect(plannedDay.progress.currentProgress).toBe(60);
+    expect(plannedDay.progress.blockers).toBe('None');
+    expect(plannedDay.progress.status).toBe('submitted');
     expect(emp.performance.works).toHaveLength(8);
     expect(emp.performance.works.map((w: any) => w.letter)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
+    expect(emp.performance.works[0].rating).toBe(7); // average of 8 and 6
+    expect(emp.performance.ratedWorks).toHaveLength(2);
+    expect(emp.performance.ratedWorks[0].total).toBe(36); // 8+7+6+5+4+3+2+1
+    expect(emp.performance.ratedWorks[0].max).toBe(80);
     expect(Array.isArray(emp.performance.bestWorks)).toBe(true);
     expect(emp.performance.competencies).toHaveLength(7);
     expect(emp.performance.nextWorkPlan).toBe('Plan for next month');
