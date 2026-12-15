@@ -46,7 +46,7 @@ router.post('/', validate(createAppraisalSchema), async (req: Request, res: Resp
 
 router.patch('/:id', requireUuid('id'), validate(updateAppraisalSchema), async (req: Request, res: Response, next) => {
   try {
-    const appraisal = await AppraisalsService.update(req.params.id!, req.user!.sub, req.body);
+    const appraisal = await AppraisalsService.update(req.params.id!, req.user!.sub, req.body, req.user!.accessLevel);
     try { await ActivityLogsService.createDiff(req.user!.sub, 'update_appraisal', 'appraisal_form', req.params.id!, `Updated self appraisal ${req.params.id}: ${Object.keys(req.body?.data ?? {}).join(', ') || 'no sections'}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
     res.json(appraisal);
   } catch (err) { next(err); }

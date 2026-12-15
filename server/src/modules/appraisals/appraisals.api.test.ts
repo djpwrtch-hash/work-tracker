@@ -181,6 +181,52 @@ describe('appraisal form lifecycle', () => {
     expect(empReview.status).toBe(403);
   });
 
+  it('cannot submit an incomplete form', async () => {
+    const user = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(user.email, 'Password123!');
+    const create = await request(app).post('/api/v1/appraisals').set(authHeader(token)).send({ year: YEAR, month: MONTH });
+    expect(create.status).toBe(201);
+    const submit = await request(app).post(`/api/v1/appraisals/${create.body.id}/submit`).set(authHeader(token));
+    expect(submit.status).toBe(400);
+    expect(String(submit.body.error)).toContain('Complete the form');
+  });
+
+  it('reviewer can add officer comments while submitted, but not edit other sections', async () => {
+    const user = await createUser({ password: 'Password123!' });
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const { token } = await loginAs(user.email, 'Password123!');
+    const { token: hrToken } = await loginAs(hr.email, 'Password123!');
+    const create = await request(app).post('/api/v1/appraisals').set(authHeader(token)).send({ year: YEAR, month: MONTH, data: fullData });
+    expect(create.status).toBe(201);
+    const id = create.body.id;
+    expect((await request(app).post(`/api/v1/appraisals/${id}/submit`).set(authHeader(token))).status).toBe(200);
+
+    const officerData = {
+      competencies: {
+        ...fullData.competencies,
+        items: fullData.competencies.items.map((c) => ({ ...c, officerComment: `Reviewed: ${c.label}` })),
+        overallComment: 'Overall good',
+      },
+      signatures: { employee: 'Test Employee', immediateSuperior: 'HR Officer' },
+    };
+    const patch = await request(app).patch(`/api/v1/appraisals/${id}`).set(authHeader(hrToken)).send({ data: officerData });
+    expect(patch.status).toBe(200);
+    expect(patch.body.data.competencies.items[0].officerComment).toBe('Reviewed: Performance on the Job');
+    expect(patch.body.data.signatures.immediateSuperior).toBe('HR Officer');
+
+    const forbidden = await request(app).patch(`/api/v1/appraisals/${id}`).set(authHeader(hrToken)).send({ data: { works: fullData.works } });
+    expect(forbidden.status).toBe(403);
+  });
+
+  it('omits today worktime for a non-current month', async () => {
+    const user = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(user.email, 'Password123!');
+    const res = await request(app).get('/api/v1/appraisals/summary?year=2000&month=1').set(authHeader(token));
+    expect(res.status).toBe(200);
+    expect(res.body.employees).toHaveLength(1);
+    expect(res.body.employees[0].todayWorkMinutes).toBeNull();
+  });
+
   it('summary returns per-employee planVsProgress, performance, attendance and leave', async () => {
     const user = await createUser({ firstName: 'Summary', lastName: 'Person', password: 'Password123!' });
     const { token } = await loginAs(user.email, 'Password123!');
@@ -239,8 +285,7 @@ describe('appraisal form lifecycle', () => {
     expect(typeof emp.attendance.totalWorkingHours).toBe('number');
     expect(emp.attendance.totalWorkingHours).toBeGreaterThanOrEqual(0);
     expect(emp.attendance.summary).toBeDefined();
-    expect(typeof emp.todayWorkMinutes).toBe('number');
-    expect(emp.todayWorkMinutes).toBeGreaterThanOrEqual(0);
+    expect(typeof emp.todayWorkMinutes === 'number' || emp.todayWorkMinutes === null).toBe(true);
     expect(emp.leave.balances).toBeDefined();
     expect(emp.leave.balances.casual).toBeDefined();
     expect(emp.form.status).toBe('draft');

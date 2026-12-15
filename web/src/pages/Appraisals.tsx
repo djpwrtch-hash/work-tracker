@@ -37,7 +37,6 @@ const COMPETENCY_LABELS = [
   'Punctuality',
   'Sincerity',
   'Effectiveness in Commercial Issues Handling',
-  'Overall Rating',
 ] as const;
 
 const PROPOSAL_ITEM_DEFS = [
@@ -132,15 +131,26 @@ function buildAppraisalFormValues(employee: any, form: any): any {
   // Merge stored sections over the defaults so older payloads missing newer
   // fields still render every input.
   const d = JSON.parse(JSON.stringify(form.data));
+  const mergedWorks = { ...base.works, ...(d.works ?? {}) };
+  // Migrate the pre-per-work shape (one shared A-H set) into rating rows.
+  if ((!Array.isArray(d.works?.workRatings) || d.works.workRatings.length === 0) && d.works?.ratings && typeof d.works.ratings === 'object') {
+    const titles: string[] = Array.isArray(d.works?.works) && d.works.works.length > 0 ? d.works.works : [''];
+    mergedWorks.workRatings = titles.map((title: string) => ({ work: title, ratings: { ...emptyRatings(), ...d.works.ratings } }));
+  }
   return {
     ...base,
     ...d,
     employee_data: { ...base.employee_data, ...(d.employee_data ?? {}) },
-    works: { ...base.works, ...(d.works ?? {}) },
+    works: mergedWorks,
     competencies: {
       ...base.competencies,
       ...(d.competencies ?? {}),
-      items: Array.isArray(d.competencies?.items) && d.competencies.items.length > 0 ? d.competencies.items : base.competencies.items,
+      items: (() => {
+        // Drop the legacy duplicate "Overall Rating" item - it is now the single
+        // overall field below the list.
+        const stored = Array.isArray(d.competencies?.items) ? d.competencies.items.filter((c: any) => c?.label !== 'Overall Rating') : [];
+        return stored.length > 0 ? stored : base.competencies.items;
+      })(),
     },
     proposal_report: { ...base.proposal_report, ...(d.proposal_report ?? {}) },
     lists: { ...base.lists, ...(d.lists ?? {}) },
@@ -327,14 +337,14 @@ function PlanVsProgressSection({ planVsProgress }: { planVsProgress: any }) {
 
 // ---- Attendance / leave ----
 
-function AttendanceSummary({ attendance, todayWorkMinutes }: { attendance: any; todayWorkMinutes?: number }) {
+function AttendanceSummary({ attendance, todayWorkMinutes, showToday }: { attendance: any; todayWorkMinutes?: number | null; showToday: boolean }) {
   const a = attendance ?? {};
   const summary = a?.summary ?? {};
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
+    <div className={`grid grid-cols-2 sm:grid-cols-4 ${showToday ? 'lg:grid-cols-7' : 'lg:grid-cols-6'} gap-4`}>
       <SummaryTile label="Total Working Time" value={formatHoursAsDuration(Number(a?.totalWorkingHours ?? 0))} />
-      <SummaryTile label="Today Worktime" value={formatMinutes(todayWorkMinutes ?? 0)} />
-      <SummaryTile label="Standard Hours (through today)" value={formatHoursAsDuration(Number(a?.standardHours ?? 0))} valueClass="text-slate-300" />
+      {showToday && <SummaryTile label="Today Worktime" value={formatMinutes(todayWorkMinutes ?? 0)} />}
+      <SummaryTile label={showToday ? 'Standard Hours (through today)' : 'Standard Hours'} value={formatHoursAsDuration(Number(a?.standardHours ?? 0))} valueClass="text-slate-300" />
       <SummaryTile label="Overtime" value={formatOvertimeHours(Number(a?.totalOvertimeHours ?? 0))} valueClass="text-amber-400" />
       <SummaryTile label="Total Break" value={formatMinutes(Number(a?.totalPauseMinutes ?? 0))} />
       <SummaryTile label="Days Present" value={String(summary.present ?? 0)} />
@@ -489,18 +499,81 @@ function FormExtras({ formData }: { formData: any }) {
   );
 }
 
-function AppraisalReviewControls({ form, onReview, pending }: { form: any; onReview: (vars: { id: string; status: 'approved' | 'rejected'; reviewComment?: string }) => void; pending: boolean }) {
+interface ReviewModalProps {
+  employeeName: string;
+  form: any;
+  onSubmit: (vars: { id: string; status: 'approved' | 'rejected'; reviewComment?: string; data: any }) => void;
+  pending: boolean;
+  onClose: () => void;
+  error?: string;
+}
+
+function AppraisalReviewModal({ employeeName, form, onSubmit, pending, onClose, error }: ReviewModalProps) {
+  const storedItems: any[] = Array.isArray(form?.data?.competencies?.items)
+    ? form.data.competencies.items
+    : COMPETENCY_LABELS.map((label) => ({ label, selfAppraisal: 0, officerComment: '' }));
+  const [items, setItems] = useState(() => storedItems.map((c: any) => ({ label: c?.label ?? '', selfAppraisal: Number(c?.selfAppraisal ?? 0), officerComment: c?.officerComment ?? '' })));
+  const [overallComment, setOverallComment] = useState(form?.data?.competencies?.overallComment ?? '');
+  const [superior, setSuperior] = useState(form?.data?.signatures?.immediateSuperior ?? '');
   const [status, setStatus] = useState<'approved' | 'rejected'>('approved');
   const [comment, setComment] = useState('');
+
+  const handleSubmit = () => {
+    onSubmit({
+      id: form.id,
+      status,
+      reviewComment: comment.trim() || undefined,
+      data: {
+        competencies: {
+          items: items.map((c) => ({ label: c.label, selfAppraisal: c.selfAppraisal, officerComment: c.officerComment })),
+          overall: form?.data?.competencies?.overall ?? null,
+          overallComment,
+        },
+        signatures: { employee: form?.data?.signatures?.employee ?? '', immediateSuperior: superior },
+      },
+    });
+  };
+
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      <select value={status} onChange={(e) => setStatus(e.target.value as 'approved' | 'rejected')} className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white">
-        <option value="approved">Approve</option>
-        <option value="rejected">Reject</option>
-      </select>
-      <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={status === 'rejected' ? 'Rejection reason (required)' : 'Review comment'} className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-white" />
-      <button onClick={() => onReview({ id: form.id, status, reviewComment: comment.trim() || undefined })} disabled={pending} className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-medium transition disabled:opacity-50">Review</button>
-    </div>
+    <Modal open={true} onClose={onClose} title={`Review Appraisal — ${employeeName}`} maxWidth="max-w-2xl">
+      <div className="space-y-4">
+        {error ? (
+          <div className="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-sm rounded-xl px-4 py-3">{error}</div>
+        ) : null}
+        <p className="text-xs text-slate-500">As reporting officer you can add the functional-competency comments and your signature. The employee's self ratings are read-only.</p>
+        <div className="max-h-[60vh] overflow-y-auto space-y-3 pr-1">
+          <div className="hidden sm:grid grid-cols-[1fr_70px_1fr] gap-2 text-[11px] uppercase tracking-wide text-slate-500">
+            <span>Competency</span><span>Self %</span><span>Reporting Officer's comment</span>
+          </div>
+          {items.map((c, i) => (
+            <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_70px_1fr] gap-2 sm:items-center">
+              <span className="text-sm text-slate-200">{c.label}</span>
+              <span className="text-xs text-slate-400">{c.selfAppraisal}%</span>
+              <input className={inputCls} placeholder="Officer's comment" value={c.officerComment} onChange={(e) => setItems((prev) => prev.map((it, idx) => idx === i ? { ...it, officerComment: e.target.value } : it))} />
+            </div>
+          ))}
+          <Field label="Overall comment">
+            <input className={inputCls} value={overallComment} onChange={(e) => setOverallComment(e.target.value)} />
+          </Field>
+          <Field label="Immediate Superior signature">
+            <input className={inputCls} value={superior} onChange={(e) => setSuperior(e.target.value)} />
+          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-2">
+            <select value={status} onChange={(e) => setStatus(e.target.value as 'approved' | 'rejected')} className={inputCls}>
+              <option value="approved">Approve</option>
+              <option value="rejected">Reject</option>
+            </select>
+            <input className={inputCls} placeholder={status === 'rejected' ? 'Rejection reason (required)' : 'Review comment'} value={comment} onChange={(e) => setComment(e.target.value)} />
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
+          <button type="button" onClick={onClose} className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2.5 text-sm font-medium transition">Cancel</button>
+          <button type="button" onClick={handleSubmit} disabled={pending} className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 text-sm font-semibold transition disabled:opacity-50 flex items-center justify-center gap-2">
+            {pending && <Loader2 className="h-4 w-4 animate-spin" />}Save & Review
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -529,14 +602,16 @@ function Field({ label, hint, children, className = '' }: { label: string; hint?
 }
 
 interface AppraisalFormModalProps {
+  title: string;
   values: any;
   setValue: (path: any[], value: any) => void;
   onSubmit: () => void;
   submitting: boolean;
   onClose: () => void;
+  error?: string;
 }
 
-function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }: AppraisalFormModalProps) {
+function AppraisalFormModal({ title, values, setValue, onSubmit, submitting, onClose, error }: AppraisalFormModalProps) {
   const [newMate, setNewMate] = useState('');
   const workRatings: any[] = Array.isArray(values?.works?.workRatings) ? values.works.workRatings : [];
   const teamMateOrder: string[] = Array.isArray(values?.works?.teamMateOrder) ? values.works.teamMateOrder : [];
@@ -566,8 +641,13 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
   const removeMate = (i: number) => setValue(['works', 'teamMateOrder'], teamMateOrder.filter((_: string, idx: number) => idx !== i));
 
   return (
-    <Modal open={true} onClose={onClose} title="Self Appraisal" maxWidth="max-w-3xl">
+    <Modal open={true} onClose={onClose} title={title} maxWidth="max-w-3xl">
       <div className="space-y-4">
+        {error ? (
+          <div className="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-sm rounded-xl px-4 py-3 flex items-center justify-between gap-2">
+            <span>{error}</span>
+          </div>
+        ) : null}
         <div className="max-h-[65vh] overflow-y-auto space-y-4 pr-1">
           <SectionCard title="Employee Data" subtitle="To be submitted on the 1st day of each month.">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -604,7 +684,7 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
                       {WORK_LETTERS.map((L) => (
                         <div key={L} title={WORK_LABELS[L]}>
                           <label className="block text-[10px] text-slate-500 truncate">{L}. {WORK_LABELS[L]}</label>
-                          <input type="number" min={1} max={10} placeholder="—" value={entry?.ratings?.[L] ?? ''} onChange={(e) => setValue(['works', 'workRatings', i, 'ratings', L], e.target.value === '' ? null : Number(e.target.value))} className={smallNumCls} />
+                          <input type="number" step={1} min={1} max={10} placeholder="—" value={entry?.ratings?.[L] ?? ''} onChange={(e) => setValue(['works', 'workRatings', i, 'ratings', L], e.target.value === '' ? null : Math.max(1, Math.min(10, Math.round(Number(e.target.value)))))} className={smallNumCls} />
                         </div>
                       ))}
                     </div>
@@ -749,15 +829,29 @@ export default function AppraisalsPage() {
   const [selectedEmployee, setSelectedEmployee] = useState('');
   const [formTarget, setFormTarget] = useState<AppraisalFormTarget | null>(null);
   const [formValues, setFormValues] = useState<any>(null);
+  const [reviewTarget, setReviewTarget] = useState<any | null>(null);
   const [error, setError] = useState('');
+
+  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
 
   // Employees can only see themselves; admins/HR pick an employee first and see
   // nothing until one is selected.
   const effectiveEmployee = isDirectorOrHr ? selectedEmployee : (user?.id ?? '');
 
   const { data: usersData } = useQuery({
-    queryKey: ['usersList', 100],
-    queryFn: async () => (await api.get('/users?limit=100')).data,
+    queryKey: ['usersList', 'all'],
+    queryFn: async () => {
+      // Walk every page so the dropdown is not capped at the first 100 users.
+      const users: any[] = [];
+      for (let page = 1; ; page++) {
+        const res = await api.get('/users', { params: { limit: 100, page } });
+        const batch = Array.isArray(res.data?.users) ? res.data.users : [];
+        users.push(...batch);
+        const total = Number(res.data?.total ?? users.length);
+        if (batch.length === 0 || users.length >= total) break;
+      }
+      return { users };
+    },
     retry: false,
     enabled: isDirectorOrHr && !loading && !!user,
   });
@@ -793,13 +887,16 @@ export default function AppraisalsPage() {
   });
 
   const reviewAppraisal = useMutation({
-    mutationFn: async (vars: { id: string; status: 'approved' | 'rejected'; reviewComment?: string }) =>
-      (await api.post(`/appraisals/${vars.id}/review`, { status: vars.status, reviewComment: vars.reviewComment })).data,
-    onSettled: () => qc.invalidateQueries({ queryKey: ['appraisals'] }),
+    mutationFn: async (vars: { id: string; status: 'approved' | 'rejected'; reviewComment?: string; data: any }) => {
+      await api.patch(`/appraisals/${vars.id}`, { data: vars.data });
+      return (await api.post(`/appraisals/${vars.id}/review`, { status: vars.status, reviewComment: vars.reviewComment })).data;
+    },
+    onSuccess: () => { setReviewTarget(null); qc.invalidateQueries({ queryKey: ['appraisals'] }); },
     onError: (e) => setError(getApiError(e, 'Review failed')),
   });
 
   const openFormFor = (employee: any, form: any | null = null) => {
+    setError('');
     setFormTarget({ employee, form });
     setFormValues(buildAppraisalFormValues(employee, form));
   };
@@ -861,7 +958,7 @@ export default function AppraisalsPage() {
           <div>
             <label className="block text-sm text-slate-400 mb-1">Year</label>
             <select value={year} onChange={(e) => setYear(Number(e.target.value))} className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white">
-              {[2024, 2025, 2026, 2027].map((y) => <option key={y} value={y}>{y}</option>)}
+              {Array.from(new Set([...Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i), year])).sort().map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
           <div>
@@ -889,7 +986,7 @@ export default function AppraisalsPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-2 flex-wrap">
                         <h3 className="text-base font-semibold text-white">{name}</h3>
-                        <StatusBadge status={form?.status ?? 'draft'} />
+                        {form ? <StatusBadge status={form.status} /> : null}
                       </div>
                       <div className="flex items-center gap-3 text-xs text-slate-400 flex-wrap">
                         <span>{empInfo?.designation || '—'}</span>
@@ -918,7 +1015,7 @@ export default function AppraisalsPage() {
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Attendance Summary</h4>
-                    <AttendanceSummary attendance={emp?.attendance} todayWorkMinutes={emp?.todayWorkMinutes} />
+                    <AttendanceSummary attendance={emp?.attendance} todayWorkMinutes={emp?.todayWorkMinutes} showToday={isCurrentMonth} />
                   </div>
                   <div>
                     <h4 className="text-sm font-semibold text-white mb-2">Leave Status</h4>
@@ -930,10 +1027,14 @@ export default function AppraisalsPage() {
                   </div>
                   {formData ? <FormExtras formData={formData} /> : null}
                   {isDirectorOrHr && form?.status === 'submitted' ? (
-                    <div className="rounded-xl border border-slate-800 bg-slate-800/40 p-3">
-                      <p className="text-sm font-semibold text-white mb-2">Review Appraisal</p>
-                      <AppraisalReviewControls form={form} onReview={(vars) => reviewAppraisal.mutate(vars)} pending={reviewAppraisal.isPending} />
-                    </div>
+                    form.userId === user?.id ? (
+                      <p className="text-xs text-slate-500 italic">Awaiting another reviewer.</p>
+                    ) : (
+                      <div className="rounded-xl border border-slate-800 bg-slate-800/40 p-3 flex items-center justify-between gap-3 flex-wrap">
+                        <p className="text-sm font-semibold text-white">Ready for your review</p>
+                        <button onClick={() => { setError(''); setReviewTarget(emp); }} className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-medium transition">Review Appraisal</button>
+                      </div>
+                    )
                   ) : null}
                 </div>
               );
@@ -943,13 +1044,25 @@ export default function AppraisalsPage() {
         )}
         {formTarget && (
           <AppraisalFormModal
+            title={`Self Appraisal${formTarget?.employee?.employee ? ` — ${formTarget.employee.employee.firstName ?? ''} ${formTarget.employee.employee.lastName ?? ''}`.trim() : ''} · ${month}/${year}`}
             values={formValues}
             setValue={setFormValue}
             onSubmit={handleFormSubmit}
             submitting={saveAppraisal.isPending}
-            onClose={() => { setFormTarget(null); setFormValues(null); }}
+            onClose={() => { setFormTarget(null); setFormValues(null); setError(''); }}
+            error={error}
           />
         )}
+        {reviewTarget ? (
+          <AppraisalReviewModal
+            employeeName={`${reviewTarget?.employee?.firstName ?? ''} ${reviewTarget?.employee?.lastName ?? ''}`.trim()}
+            form={reviewTarget?.form}
+            onSubmit={(vars) => reviewAppraisal.mutate(vars)}
+            pending={reviewAppraisal.isPending}
+            onClose={() => { setReviewTarget(null); setError(''); }}
+            error={error}
+          />
+        ) : null}
       </div>
     </DashboardLayout>
   );
