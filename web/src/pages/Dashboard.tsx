@@ -7,6 +7,7 @@ import { useEffect, useMemo } from 'react';
 import { dayTypeLabel, formatOvertimeHours, formatWorkedDuration, liveWorkedHours, liveDailyOvertime } from '@/lib/utils';
 import ResponsiveTable, { type Column } from '@/components/ResponsiveTable';
 import InstrumentsWipBanner from '@/components/InstrumentsWipBanner';
+import AppraisalWipBanner from '@/components/AppraisalWipBanner';
 
 import {
   ClipboardList, CalendarCheck, CalendarDays, TrendingUp, Clock, Users, Building2,
@@ -348,6 +349,7 @@ export default function DashboardPage() {
   return (
     <DashboardLayout>
       <div className="mb-6"><InstrumentsWipBanner /></div>
+      {user.accessLevel === 'employee' && <div className="mb-6"><AppraisalWipBanner /></div>}
       {user.accessLevel === 'employee' ? <EmployeeDashboard loading={loading} user={user} /> : <AdminDashboard loading={loading} user={user} />}
     </DashboardLayout>
   );

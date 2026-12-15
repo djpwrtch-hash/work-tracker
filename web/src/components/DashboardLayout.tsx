@@ -108,7 +108,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Tasks', href: '/tasks', icon: ClipboardList, show: true },
     { name: 'Work Plans', href: '/plans', icon: FileText, show: true },
     { name: 'Work Progress', href: '/reports', icon: History, show: true },
-    { name: 'Appraisal', href: '/appraisals', icon: ClipboardCheck, show: true },
+    { name: 'Appraisal', href: '/appraisals', icon: ClipboardCheck, show: isAdminOrHr, wip: true },
     { name: 'Leaves', href: '/leaves', icon: CalendarDays, show: true },
     { name: 'Documents', href: '/documents', icon: FileBadge, show: true },
     { name: 'Files', href: '/files', icon: FolderOpen, show: true },

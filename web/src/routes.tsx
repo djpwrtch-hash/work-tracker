@@ -51,7 +51,7 @@ export default function AppRoutes() {
       <Route path="/tasks" element={withSuspense(<Tasks />)} />
       <Route path="/plans" element={withSuspense(<Plans />)} />
       <Route path="/reports" element={withSuspense(<Reports />)} />
-      <Route path="/appraisals" element={withSuspense(<Appraisals />)} />
+      <Route path="/appraisals" element={<RequireRole roles={['director', 'hr']}>{withSuspense(<Appraisals />)}</RequireRole>} />
       <Route path="/documents" element={withSuspense(<Documents />)} />
       <Route path="/files" element={withSuspense(<Files />)} />
       <Route path="/employee-database" element={<RequireRole roles={['director', 'hr']}>{withSuspense(<EmployeeDatabase />)}</RequireRole>} />

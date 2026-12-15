@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, Loader2, ArrowUp, ArrowDown, X, Trash2 } from 'lucide-react';
 import Modal from '@/components/Modal';
+import AppraisalWipBanner from '@/components/AppraisalWipBanner';
 
 const WORK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
 const LEAVE_TYPES = ['casual', 'sick', 'proposal'] as const;
@@ -927,6 +928,7 @@ export default function AppraisalsPage() {
   return (
     <DashboardLayout>
       <div className="space-y-6 animate-fade-in">
+        <AppraisalWipBanner />
         {isError && (
           <div className="bg-rose-500/10 border border-rose-500/20 text-rose-400 text-sm rounded-xl px-4 py-3">
             Failed to load appraisals. Refresh to try again.
