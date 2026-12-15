@@ -239,10 +239,12 @@ export default function LeavesPage() {
   const calendarEvents = [
     ...(data?.leaves?.flatMap((l: any) => {
       const events: { date: string; type: 'leave'; status: string }[] = [];
+      const cancelled = new Set<string>(Array.isArray(l.cancelledDates) ? l.cancelledDates : []);
       const cur = new Date(`${l.startDate.split('T')[0]}T00:00:00Z`);
       const endD = new Date(`${l.endDate.split('T')[0]}T00:00:00Z`);
       while (cur <= endD) {
-        events.push({ date: cur.toISOString().split('T')[0], type: 'leave', status: l.status });
+        const iso = cur.toISOString().split('T')[0];
+        if (!cancelled.has(iso)) events.push({ date: iso, type: 'leave', status: l.status });
         cur.setUTCDate(cur.getUTCDate() + 1);
       }
       return events;
@@ -292,14 +294,22 @@ export default function LeavesPage() {
   const cancelLeave = useMutation({
     retry: 0,
     mutationFn: async ({ id, cancelledDates }: { id: string; cancelledDates: string[] }) => (await api.post(`/leaves/${id}/cancel`, { cancelledDates })).data,
-    onMutate: async ({ id }) => {
+    onMutate: async ({ id, cancelledDates }) => {
       await qc.cancelQueries({ queryKey: ['leaves'] });
       const queries = qc.getQueriesData({ queryKey: ['leaves'] });
       const prev: any[] = queries.map((q: any) => [q[0], q[1]]);
       queries.forEach((q: any) => {
         qc.setQueryData(q[0], (old: any) => {
           if (!old?.leaves) return old;
-          return { ...old, leaves: old.leaves.map((l: any) => l.id === id ? { ...l, status: 'cancelled' } : l) };
+          return { ...old, leaves: old.leaves.map((l: any) => {
+            if (l.id !== id) return l;
+            // Only some dates may be cancelled: merge them and mark the leave
+            // cancelled only when every remaining date is gone.
+            const merged = [...new Set([...(l.cancelledDates ?? []), ...cancelledDates])];
+            const all = expandDateRange(l.startDate?.slice(0, 10) ?? '', l.endDate?.slice(0, 10) ?? '');
+            const allCancelled = all.length > 0 && all.every((d) => merged.includes(d));
+            return { ...l, cancelledDates: merged, status: allCancelled ? 'cancelled' : l.status };
+          }) };
         });
       });
       return { prev };

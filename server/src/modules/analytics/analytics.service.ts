@@ -1,5 +1,6 @@
 import db from '../../db/index.js';
 import { getISTDate, getISTNow, parseUTC } from '../../lib/time.js';
+import { parseJsonArray } from '../../lib/json.js';
 
 export class AnalyticsService {
   static async attendanceTrends(year: number, month: number) {
@@ -21,15 +22,20 @@ export class AnalyticsService {
     for (let d = 1; d <= lastDay; d++) {
       const date = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       const dayStats = daily[date] ?? {};
+      // A checked-out day is stored as work_end (or on_break/remote while the
+      // day is still open); all of them are attended days, so aggregate them
+      // under `present` while keeping the raw counts available.
+      const present = (dayStats.present ?? 0) + (dayStats.work_end ?? 0) + (dayStats.on_break ?? 0) + (dayStats.remote ?? 0);
       result.push({
         date,
-        present: dayStats.present ?? 0,
+        present,
         absent: dayStats.absent ?? 0,
         leave: dayStats.leave ?? 0,
         holiday: dayStats.holiday ?? 0,
         half_day: dayStats.half_day ?? 0,
         on_break: dayStats.on_break ?? 0,
         work_end: dayStats.work_end ?? 0,
+        remote: dayStats.remote ?? 0,
         total: Object.values(dayStats).reduce((a: number, b: any) => a + b, 0),
       });
     }
@@ -77,7 +83,7 @@ export class AnalyticsService {
     const start = `${year}-01-01`;
     const end = `${year}-12-31`;
 
-    const leaves = await db.prepare(`SELECT l.type, l.start_date, l.end_date FROM leaves l
+    const leaves = await db.prepare(`SELECT l.user_id, l.type, l.start_date, l.end_date, l.duration, l.cancelled_dates FROM leaves l
       WHERE l.status = 'approved' AND l.start_date <= ? AND l.end_date >= ?`).all(end, start) as any[];
 
     const months = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
@@ -96,16 +102,44 @@ export class AnalyticsService {
     const totalByType: Record<string, number> = {};
     for (const t of types) totalByType[t] = 0;
 
-    // Fetch company-wide holidays (no assignees) for the year to exclude them from leave counting
-    const holidays = new Set((await db.prepare(`
-      SELECT h.date FROM holidays h
+    // Holidays for the year, split into company-wide and per-user assignments:
+    // a leave day on a holiday the employee was expected to observe is not usage.
+    const holidayRows = await db.prepare(`
+      SELECT h.date, ha.user_id FROM holidays h
       LEFT JOIN holiday_assignees ha ON ha.holiday_id = h.id
       WHERE h.date >= ? AND h.date <= ?
-      GROUP BY h.id HAVING COUNT(ha.user_id) = 0
-    `).all(start, end) as any[]).map((h: any) => h.date));
+    `).all(start, end) as any[];
+    const globalHolidays = new Set<string>();
+    const assignedHolidays = new Map<string, Set<string>>();
+    for (const h of holidayRows) {
+      if (!h.user_id) { globalHolidays.add(h.date); continue; }
+      if (!assignedHolidays.has(h.user_id)) assignedHolidays.set(h.user_id, new Set());
+      assignedHolidays.get(h.user_id)!.add(h.date);
+    }
     const parseDate = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
+    const addLeave = (type: string, dateStr: string, amount: number) => {
+      const monthKey = dateStr.slice(5, 7);
+      const entry = monthlyMap.get(monthKey);
+      if (entry) entry[type] = (entry[type] ?? 0) + amount;
+      totalByType[type] = (totalByType[type] ?? 0) + amount;
+    };
+
     for (const l of leaves) {
+      const cancelled = new Set(parseJsonArray(l.cancelled_dates));
+      const userHolidays = assignedHolidays.get(l.user_id);
+      const isWorkingDay = (dateStr: string, dayOfWeek: number) =>
+        dayOfWeek !== 0 && !globalHolidays.has(dateStr) && !userHolidays?.has(dateStr) && !cancelled.has(dateStr);
+
+      // A half-day leave is a single date worth 0.5 (same rule as the balance).
+      if (l.duration === 'half_day') {
+        const dateStr = String(l.start_date).slice(0, 10);
+        if (dateStr >= start && dateStr <= end && isWorkingDay(dateStr, parseDate(dateStr).getUTCDay())) {
+          addLeave(l.type, dateStr, 0.5);
+        }
+        continue;
+      }
+
       const clipStart = parseDate(l.start_date) < parseDate(start) ? parseDate(start) : parseDate(l.start_date);
       const clipEnd = parseDate(l.end_date) > parseDate(end) ? parseDate(end) : parseDate(l.end_date);
 
@@ -113,12 +147,7 @@ export class AnalyticsService {
       while (cursor <= clipEnd) {
         const dayOfWeek = cursor.getUTCDay();
         const dateStr = cursor.toISOString().split('T')[0]!;
-        if (dayOfWeek !== 0 && !holidays.has(dateStr)) {
-          const monthKey = String(cursor.getUTCMonth() + 1).padStart(2, '0');
-          const entry = monthlyMap.get(monthKey);
-          if (entry) entry[l.type] = (entry[l.type] ?? 0) + 1;
-          totalByType[l.type] = (totalByType[l.type] ?? 0) + 1;
-        }
+        if (isWorkingDay(dateStr, dayOfWeek)) addLeave(l.type, dateStr, 1);
         cursor.setUTCDate(cursor.getUTCDate() + 1);
       }
     }
@@ -134,7 +163,7 @@ export class AnalyticsService {
     const total = (await db.prepare('SELECT count(*) as c FROM tasks').get() as any).c;
     const byStatus = await db.prepare('SELECT status, count(*) as count FROM tasks GROUP BY status').all() as any[];
     const today = getISTDate();
-    const overdue = (await db.prepare("SELECT count(*) as c FROM tasks WHERE status NOT IN ('completed','cancelled') AND date(due_date) < ?").get(today) as any).c;
+    const overdue = (await db.prepare("SELECT count(*) as c FROM tasks WHERE status NOT IN ('completed','cancelled') AND DATE(CONVERT_TZ(due_date, '+00:00', '+05:30')) < ?").get(today) as any).c;
     const completionRate = total > 0 ? Math.round(((byStatus.find((s: any) => s.status === 'completed')?.count ?? 0) / total) * 100) : 0;
 
     return { total, byStatus, overdue, completionRate };
@@ -210,11 +239,14 @@ export class AnalyticsService {
         GROUP BY date(t.completed_at) ORDER BY date
       `).all(userId, start, end) as any[];
 
+      const person = await db.prepare('SELECT first_name, last_name FROM users WHERE id = ?').get(userId) as any;
       const tasksAssigned = stats?.tasksAssigned ?? 0;
       const tasksCompleted = stats?.tasksCompleted ?? 0;
 
       return {
         userId,
+        firstName: person?.first_name ?? null,
+        lastName: person?.last_name ?? null,
         period: { start, end },
         tasksCompleted,
         tasksAssigned,
@@ -231,13 +263,16 @@ export class AnalyticsService {
     const rows = await db.prepare(`
       SELECT
         ta.user_id,
+        u.first_name,
+        u.last_name,
         COUNT(*) as tasksAssigned,
         SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END) as tasksCompleted,
         AVG(CASE WHEN t.status = 'completed' THEN t.actual_hours END) as avgCompletionTimeHours
       FROM tasks t
       JOIN task_assignments ta ON ta.task_id = t.id
+      JOIN users u ON u.id = ta.user_id
       WHERE date(t.created_at) >= ? AND date(t.created_at) <= ?
-      GROUP BY ta.user_id
+      GROUP BY ta.user_id, u.first_name, u.last_name
     `).all(start, end) as any[];
 
     const dailyAll = await db.prepare(`
@@ -264,6 +299,8 @@ export class AnalyticsService {
       const completed = r.tasksCompleted ?? 0;
       return {
         userId: r.user_id,
+        firstName: r.first_name ?? null,
+        lastName: r.last_name ?? null,
         period: { start, end },
         tasksCompleted: completed,
         tasksAssigned: assigned,

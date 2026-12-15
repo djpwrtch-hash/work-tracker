@@ -469,3 +469,39 @@ CREATE TABLE IF NOT EXISTS document_requests (
   FOREIGN KEY (requested_by_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY (issued_by_id) REFERENCES users(id) ON DELETE SET NULL
 );
+
+-- Atomic reference-number counters for issued documents (prefix + year).
+CREATE TABLE IF NOT EXISTS document_sequences (
+  prefix VARCHAR(50) NOT NULL,
+  year INT NOT NULL,
+  seq INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (prefix, year)
+);
+
+-- Appraisal forms and their section payloads
+CREATE TABLE IF NOT EXISTS appraisal_forms (
+  id VARCHAR(36) PRIMARY KEY,
+  user_id VARCHAR(36) NOT NULL,
+  year INT NOT NULL,
+  month INT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'draft',
+  submitted_at DATETIME,
+  reviewed_at DATETIME,
+  review_comment TEXT,
+  reviewed_by_id VARCHAR(36),
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_appraisal_user_month (user_id, year, month),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (reviewed_by_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS appraisal_form_data (
+  id VARCHAR(36) PRIMARY KEY,
+  form_id VARCHAR(36) NOT NULL,
+  section VARCHAR(50) NOT NULL,
+  payload TEXT,
+  position INT NOT NULL DEFAULT 0,
+  FOREIGN KEY (form_id) REFERENCES appraisal_forms(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_appraisal_forms_user ON appraisal_forms(user_id);
+CREATE INDEX IF NOT EXISTS idx_appraisal_form_data_form ON appraisal_form_data(form_id);

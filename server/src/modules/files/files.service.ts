@@ -67,9 +67,12 @@ export class FilesService {
     const storageKey = `${userId}/${datePath}/${Date.now()}-${sanitizedName}`;
 
     const storage = getStorage();
-    const { url, size } = await storage.upload(storageKey, file.buffer, file.mimetype);
+    const { size } = await storage.upload(storageKey, file.buffer, file.mimetype);
 
     const id = uuid();
+    // Store the authenticated download route rather than the storage-provider
+    // URL: local storage's key path has no serving route.
+    const url = `/api/v1/files/${id}/download`;
     await db.prepare(
       `INSERT INTO file_uploads (id, user_id, original_name, storage_key, mime_type, size_bytes, url) VALUES (?, ?, ?, ?, ?, ?, ?)`
     ).run(id, userId, file.originalname, storageKey, file.mimetype, size, url);

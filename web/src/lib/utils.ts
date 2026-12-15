@@ -80,8 +80,12 @@ export function dayTypeLabel(status: string, workingHours?: number | null): stri
 }
 
 /** Business-timezone calendar date for an instant, as YYYY-MM-DD. */
-function istDateOf(now: Date): string {
+export function getISTToday(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: IST_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+function istDateOf(now: Date): string {
+  return getISTToday(now);
 }
 
 /**

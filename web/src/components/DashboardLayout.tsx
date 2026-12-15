@@ -7,7 +7,7 @@ import { displayRole } from '../lib/utils';
 import ForcePasswordChange from './ForcePasswordChange';
 import NotificationBell from './NotificationBell';
 import {
-  LayoutDashboard, CalendarCheck, ClipboardList, FileText, CalendarDays,
+  LayoutDashboard, CalendarCheck, ClipboardList, ClipboardCheck, FileText, CalendarDays,
   LogOut, Menu, History, Users, Building2, UserCog, BarChart3,
   Sun, ScrollText, Settings, FileBadge, Database, FolderOpen, Shield, ShieldCheck, MessageCircle, Wrench,
 } from 'lucide-react';
@@ -108,6 +108,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Tasks', href: '/tasks', icon: ClipboardList, show: true },
     { name: 'Work Plans', href: '/plans', icon: FileText, show: true },
     { name: 'Work Progress', href: '/reports', icon: History, show: true },
+    { name: 'Appraisal', href: '/appraisals', icon: ClipboardCheck, show: true },
     { name: 'Leaves', href: '/leaves', icon: CalendarDays, show: true },
     { name: 'Documents', href: '/documents', icon: FileBadge, show: true },
     { name: 'Files', href: '/files', icon: FolderOpen, show: true },

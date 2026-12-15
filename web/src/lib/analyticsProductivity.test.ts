@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProductivityTrend, getProductivityUserIds } from './analyticsProductivity';
+import { buildProductivityTrend, getProductivityUserIds, getProductivityUserNames } from './analyticsProductivity';
 
 describe('buildProductivityTrend', () => {
   it('transforms per-user dailyBreakdown rows into sorted date-indexed series', () => {
@@ -113,5 +113,15 @@ describe('getProductivityUserIds', () => {
       { userId: 'user-2' },
     ])).toEqual(['user-1', 'user-2']);
     expect(getProductivityUserIds({ userId: 'user-1' })).toEqual(['user-1']);
+  });
+});
+
+describe('getProductivityUserNames', () => {
+  it('maps user IDs to display names when the API provides them', () => {
+    expect(getProductivityUserNames([
+      { userId: 'user-1', firstName: 'Ada', lastName: 'Lovelace' },
+      { userId: 'user-2', firstName: 'Grace' },
+      { userId: 'user-3' },
+    ])).toEqual({ 'user-1': 'Ada Lovelace', 'user-2': 'Grace' });
   });
 });

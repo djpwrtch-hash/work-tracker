@@ -2,7 +2,7 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
-import { formatDate, formatISTTime, statusColor } from '@/lib/utils';
+import { formatDate, formatISTTime, getISTToday, statusColor } from '@/lib/utils';
 import { useState } from 'react';
 import { Plus, Loader2, Trash2, Download } from 'lucide-react';
 import { exportToCSV, exportToExcel, exportToPDF } from '@/lib/utils';
@@ -13,7 +13,7 @@ export default function PlansPage() {
   const qc = useQueryClient();
   const isAdmin = user?.accessLevel === 'director' || user?.accessLevel === 'hr';
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ plannedWork: '', date: new Date().toISOString().split('T')[0] });
+  const [form, setForm] = useState({ plannedWork: '', date: getISTToday() });
   const [itemMeta, setItemMeta] = useState<Record<number, { priority: string; estimatedDays: string; estimatedHours: string }>>({});
   const [error, setError] = useState('');
   const [selectedEmployee, setSelectedEmployee] = useState<string | null>(null);
@@ -60,7 +60,7 @@ export default function PlansPage() {
         estimatedHours: p.estimatedHours ? Number(p.estimatedHours) : undefined,
       })),
     })).data,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['plans'] }); setShowCreate(false); setForm({ plannedWork: '', date: new Date().toISOString().split('T')[0] }); setItemMeta({}); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['plans'] }); setShowCreate(false); setForm({ plannedWork: '', date: getISTToday() }); setItemMeta({}); },
     onError: (e) => setError(getApiError(e, 'Failed')),
   });
 

@@ -5,7 +5,7 @@ import { api, analyticsApi } from '@/lib/api';
 import { useState } from 'react';
 import { BarChart3, TrendingUp, Users, CalendarCheck, Briefcase, Zap, Building2, Trophy, LayoutDashboard } from 'lucide-react';
 import { dynamic } from '@/lib/dynamic';
-import { buildProductivityTrend, getProductivityUserIds } from '@/lib/analyticsProductivity';
+import { buildProductivityTrend, getProductivityUserIds, getProductivityUserNames } from '@/lib/analyticsProductivity';
 import { formatDurationHours } from '@/lib/taskTime';
 
 const AttendanceTrendsChart = dynamic(() => import('./charts').then(m => m.AttendanceTrendsChart), {
@@ -97,7 +97,7 @@ export default function AnalyticsPage() {
     queryKey: ['taskTimeAnalytics', taskTimeTeam],
     queryFn: async () => (await api.get('/analytics/task-time', { params: taskTimeTeam ? { teamName: taskTimeTeam } : {} })).data,
     enabled: !loading && canViewAnalytics,
-    refetchInterval: 1000,
+    refetchInterval: 30_000,
   });
 
   const { data: overtimeData, isError: overtimeErr } = useQuery({
@@ -136,15 +136,22 @@ export default function AnalyticsPage() {
   const productivityUsers = productivityTrend.users;
 
   const currentProductivityUserIds = getProductivityUserIds(productivityData);
+  const productivityUserNames = getProductivityUserNames(productivityData);
   const leaderboardEmployees = Array.isArray(leaderboardData?.employees) ? leaderboardData.employees : [];
   const leaderboardUserIds = leaderboardEmployees
     .map((employee: any) => typeof employee.userId === 'string' ? employee.userId : '')
     .filter(Boolean);
+  const leaderboardNames = new Map<string, string>(
+    leaderboardEmployees
+      .filter((employee: any) => typeof employee.userId === 'string')
+      .map((employee: any) => [employee.userId, `${employee.firstName ?? ''} ${employee.lastName ?? ''}`.trim()])
+  );
   const productivityUserOptions = [...new Set([
     ...currentProductivityUserIds,
     ...leaderboardUserIds,
     ...(selectedUserId ? [selectedUserId] : []),
   ])];
+  const productivityUserLabel = (id: string) => productivityUserNames[id] || leaderboardNames.get(id) || id;
 
   const analyticsError =
     trendsErr ||
@@ -290,7 +297,7 @@ export default function AnalyticsPage() {
               >
                 <option value="">All (Top 5)</option>
                 {productivityUserOptions.map((u: string) => (
-                  <option key={u} value={u}>{u}</option>
+                  <option key={u} value={u}>{productivityUserLabel(u)}</option>
                 ))}
               </select>
             </div>

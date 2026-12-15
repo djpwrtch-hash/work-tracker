@@ -387,12 +387,15 @@ export class AttendanceService {
         }
       }
       if (existing.status === 'absent' || existing.status === 'leave') {
+        // Keep the existing note (e.g. an approved half-day leave note) unless
+        // the employee explicitly supplies one for this check-in.
+        const notes = input.notes ?? existing.notes ?? null;
         if (hasLocation) {
           await db.prepare("UPDATE attendance SET status = 'present', login_time = ?, notes = ?, latitude = ?, longitude = ?, location_accuracy = ?, location_captured_at = ?, updated_at = ? WHERE id = ?")
-            .run(now, input.notes ?? null, input.latitude, input.longitude, input.accuracy ?? null, input.locationCapturedAt ?? now, now, existing.id);
+            .run(now, notes, input.latitude, input.longitude, input.accuracy ?? null, input.locationCapturedAt ?? now, now, existing.id);
         } else {
           await db.prepare("UPDATE attendance SET status = 'present', login_time = ?, notes = ?, updated_at = ? WHERE id = ?")
-            .run(now, input.notes ?? null, now, existing.id);
+            .run(now, notes, now, existing.id);
         }
         const rec = await db.prepare('SELECT * FROM attendance WHERE id = ?').get(existing.id);
         logEvent(existing.id, userId, 'check_in', { latitude: input.latitude, longitude: input.longitude, accuracy: input.accuracy, locationCapturedAt: input.locationCapturedAt }, now);
@@ -747,6 +750,7 @@ export class AttendanceService {
   static async acceptExtraWork(id: string, reviewerId: string) {
     const row = await db.prepare('SELECT * FROM attendance_extra_work WHERE id = ?').get(id) as any;
     if (!row) throw new AppError(404, 'Extra work entry not found');
+    if (row.user_id === reviewerId) throw new AppError(403, 'Cannot accept your own extra work');
     if (row.accepted) throw new AppError(409, 'Already accepted');
     await db.prepare('UPDATE attendance_extra_work SET accepted = 1, accepted_by_id = ?, updated_at = NOW() WHERE id = ? AND accepted = 0').run(reviewerId, id);
     try { await ActivityLogsService.createDiff(reviewerId, 'accept_extra_work', 'attendance', id, `Accepted ${row.hours}h extra work on ${row.date}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
@@ -1148,22 +1152,28 @@ export class AttendanceService {
   }
 
   static async getMonthlyOvertime(userId: string, year: number, month: number) {
-    await this.calculateMonthlyOvertime(userId, year, month);
-    return await db.prepare('SELECT * FROM monthly_overtime WHERE user_id = ? AND year = ? AND month = ?').get(userId, year, month);
+    // Read-only: compute the live value but never persist a snapshot from a GET.
+    const overtime = await this.calculateMonthlyOvertime(userId, year, month, getISTDate(), false);
+    const stored = await db.prepare(
+      'SELECT id, created_at, updated_at FROM monthly_overtime WHERE user_id = ? AND year = ? AND month = ?'
+    ).get(userId, year, month) as any;
+    return {
+      id: stored?.id ?? null,
+      user_id: userId,
+      year, month,
+      standard_hours: overtime.standardHours,
+      actual_hours: overtime.actualHours,
+      overtime_hours: overtime.overtimeHours,
+      created_at: stored?.created_at ?? null,
+      updated_at: stored?.updated_at ?? null,
+    };
   }
 
   static async getMonthlyOvertimeAll(year: number, month: number) {
-    // Recalculate so the all-users report is never stale, and LEFT JOIN users so
-    // people without a stored row are still listed with zeros.
-    const users = await db.prepare("SELECT id FROM users WHERE status = 'active'").all() as any[];
-    for (const user of users) {
-      try {
-        await this.calculateMonthlyOvertime(user.id, year, month);
-      } catch (e: any) {
-        console.error(`[Attendance] Overtime calc failed for ${user.id}:`, e.message);
-      }
-    }
-    return await db.prepare(`
+    // Read-only: the report is computed live per user, but a GET must never
+    // write a monthly snapshot. LEFT JOIN users so people without a stored row
+    // are still listed (with their computed values).
+    const rows = await db.prepare(`
       SELECT u.id AS user_id, u.first_name, u.last_name, u.employee_id,
              d.name AS department_name,
              ? AS year, ? AS month,
@@ -1176,7 +1186,19 @@ export class AttendanceService {
       LEFT JOIN departments d ON u.department_id = d.id
       WHERE u.status = 'active'
       ORDER BY u.first_name, u.last_name
-    `).all(year, month, year, month);
+    `).all(year, month, year, month) as any[];
+
+    for (const row of rows) {
+      try {
+        const overtime = await this.calculateMonthlyOvertime(row.user_id, year, month, getISTDate(), false);
+        row.standard_hours = overtime.standardHours;
+        row.actual_hours = overtime.actualHours;
+        row.overtime_hours = overtime.overtimeHours;
+      } catch (e: any) {
+        console.error(`[Attendance] Overtime calc failed for ${row.user_id}:`, e.message);
+      }
+    }
+    return rows;
   }
 
   static async recalculateAllOvertime(year: number, month: number): Promise<void> {

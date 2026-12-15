@@ -2,7 +2,7 @@ import DashboardLayout from '@/components/DashboardLayout';
 import { useAuth } from '@/context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
-import { formatDate, formatISTTime, statusColor } from '@/lib/utils';
+import { formatDate, formatISTTime, getISTToday, statusColor } from '@/lib/utils';
 import { useState } from 'react';
 import { Plus, Loader2, Trash2, Download, FileText } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -20,7 +20,7 @@ export default function ReportsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('');
-  const [form, setForm] = useState({ workCompletedToday: '', currentProgress: '' as unknown as number, pendingWork: '', blockers: '', tomorrowPlan: '', date: new Date().toISOString().split('T')[0] });
+  const [form, setForm] = useState({ workCompletedToday: '', currentProgress: '' as unknown as number, pendingWork: '', blockers: '', tomorrowPlan: '', date: getISTToday() });
   const [error, setError] = useState('');
 
   const { data: slotData } = useQuery({
@@ -49,7 +49,7 @@ export default function ReportsPage() {
 
   const createReport = useMutation({
     mutationFn: async (d: typeof form) => (await api.post('/reports', { workCompletedToday: d.workCompletedToday, currentProgress: Number(d.currentProgress) || 0, pendingWork: d.pendingWork || undefined, blockers: d.blockers || undefined, tomorrowPlan: d.tomorrowPlan || undefined, date: new Date(d.date).toISOString() })).data,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['reports'] }); setShowCreate(false); setForm({ workCompletedToday: '', currentProgress: '' as unknown as number, pendingWork: '', blockers: '', tomorrowPlan: '', date: new Date().toISOString().split('T')[0] }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['reports'] }); setShowCreate(false); setForm({ workCompletedToday: '', currentProgress: '' as unknown as number, pendingWork: '', blockers: '', tomorrowPlan: '', date: getISTToday() }); },
     onError: (e) => setError(getApiError(e, 'Failed')),
   });
 

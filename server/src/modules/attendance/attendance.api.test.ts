@@ -109,6 +109,19 @@ describe('extra work flow', () => {
     expect(res.status).toBe(400);
   });
 
+  it('rejects accepting your own extra work', async () => {
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const dirToken = (await loginAs(dir.email, 'Password123!')).token;
+    const created = await request(app).post('/api/v1/attendance/extra-work').set(authHeader(dirToken)).send({
+      date: getISTNow().toISOString().split('T')[0]!,
+      startTime: '09:00',
+      endTime: '10:00',
+    });
+    expect(created.status).toBe(201);
+    const res = await request(app).patch(`/api/v1/attendance/extra-work/${created.body.id}/accept`).set(authHeader(dirToken));
+    expect(res.status).toBe(403);
+  });
+
   it('employee logs extra work, HR reviews and accepts it', async () => {
     const emp = await createUser({ role: 'employee', password: 'Password123!' });
     const dir = await createUser({ role: 'director', password: 'Password123!' });
@@ -905,6 +918,8 @@ describe('half-day leave check-in', () => {
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('present');
     expect(res.body.login_time).not.toBeNull();
+    // The approved half-day leave note on the record must survive check-in.
+    expect(String(res.body.notes ?? '')).toContain('leave');
 
     const leave = await db.prepare("SELECT status, duration FROM leaves WHERE user_id = ?").get(emp.id) as any;
     expect(leave.status).toBe('approved');
@@ -1002,6 +1017,33 @@ describe('GET /attendance/monthly side effects', () => {
     const [year, month] = getISTDate().split('-').map(Number);
     expect(parsed.year).toBe(year);
     expect(parsed.month).toBe(month);
+  });
+});
+
+describe('GET /attendance/overtime side effects', () => {
+  it('computes overtime on read without persisting a monthly snapshot', async () => {
+    const emp = await createUser({ role: 'employee', password: 'Password123!' });
+    const dir = await createUser({ role: 'director', password: 'Password123!' });
+    const { token: empToken } = await loginAs(emp.email, 'Password123!');
+    const { token: dirToken } = await loginAs(dir.email, 'Password123!');
+    await db.prepare(
+      "INSERT INTO attendance (id, user_id, date, status, login_time, logout_time, working_hours, overtime_hours, overtime_manual, pause_minutes) VALUES (?, ?, '2025-04-01', 'work_end', '2025-04-01 09:00:00', '2025-04-01 19:00:00', 10, 2, 0, 0)"
+    ).run(randomUUID(), emp.id);
+
+    const mine = await request(app).get('/api/v1/attendance/overtime/my/2025/4').set(authHeader(empToken));
+    expect(mine.status).toBe(200);
+    expect(Number(mine.body.standard_hours)).toBeGreaterThan(0);
+
+    const all = await request(app).get('/api/v1/attendance/overtime/2025/4').set(authHeader(dirToken));
+    expect(all.status).toBe(200);
+    const row = (all.body ?? []).find((r: any) => r.user_id === emp.id);
+    expect(row).toBeDefined();
+    expect(Number(row.standard_hours)).toBeGreaterThan(0);
+
+    const stored = await db.prepare(
+      'SELECT id FROM monthly_overtime WHERE user_id = ? AND year = 2025 AND month = 4'
+    ).get(emp.id);
+    expect(stored).toBeUndefined();
   });
 });
 

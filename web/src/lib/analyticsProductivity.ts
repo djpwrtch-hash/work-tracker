@@ -97,3 +97,17 @@ export function buildProductivityTrend(input: unknown, selectedUserId = ''): Pro
 export function getProductivityUserIds(input: unknown): string[] {
   return [...new Set(getProductivityRows(input).map((row) => String(row.userId ?? '').trim()).filter(Boolean))];
 }
+
+/** Human-readable names for productivity rows, keyed by user id. */
+export function getProductivityUserNames(input: unknown): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const row of getProductivityRows(input)) {
+    const id = String(row.userId ?? '').trim();
+    if (!id) continue;
+    const first = typeof row.firstName === 'string' ? row.firstName : '';
+    const last = typeof row.lastName === 'string' ? row.lastName : '';
+    const name = `${first} ${last}`.trim();
+    if (name) names[id] = name;
+  }
+  return names;
+}

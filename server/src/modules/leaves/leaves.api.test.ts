@@ -77,3 +77,47 @@ describe('leaves cancel matrix', () => {
     expect(JSON.stringify(res.body).toLowerCase()).not.toContain('not found');
   });
 });
+
+describe('leave overlap with cancelled dates', () => {
+  const workingDate = (offset: number): string => {
+    let d = offset;
+    let date = futureDate(d);
+    while (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) { d++; date = futureDate(d); }
+    return date;
+  };
+
+  it('frees a cancelled date but still blocks the remaining dates', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const { token } = await loginAs(director.email, 'Password123!');
+    const first = workingDate(70);
+    const second = workingDate(71);
+
+    const created = await request(app)
+      .post('/api/v1/leaves')
+      .set(authHeader(token))
+      .send({ type: 'casual', startDate: first, endDate: second, reason: 'trip' });
+    expect(created.status).toBe(201);
+
+    const cancelled = await request(app)
+      .post(`/api/v1/leaves/${created.body.id}/cancel`)
+      .set(authHeader(token))
+      .send({ cancelledDates: [first] });
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.status).toBe('approved');
+    expect(cancelled.body.cancelledDates).toContain(first);
+
+    // The cancelled date can be taken again...
+    const reused = await request(app)
+      .post('/api/v1/leaves')
+      .set(authHeader(token))
+      .send({ type: 'casual', startDate: first, endDate: first, reason: 'reuse' });
+    expect(reused.status).toBe(201);
+
+    // ...but the still-active date remains blocked.
+    const blocked = await request(app)
+      .post('/api/v1/leaves')
+      .set(authHeader(token))
+      .send({ type: 'casual', startDate: second, endDate: second, reason: 'still taken' });
+    expect(blocked.status).toBe(409);
+  });
+});

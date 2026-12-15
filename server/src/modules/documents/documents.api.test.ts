@@ -82,4 +82,34 @@ describe('document request and issue flow', () => {
       .send({ fields: {} });
     expect(issued.status).toBe(403);
   });
+
+  it('gives leaving and internship certificates distinct reference numbers', async () => {
+    const user = await createUser({ firstName: 'A', lastName: 'B', password: 'Password123!' });
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const { token } = await loginAs(user.email, 'Password123!');
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+
+    const issue = async (docType: string, fields: Record<string, unknown>) => {
+      const req = await request(app)
+        .post('/api/v1/documents')
+        .set(authHeader(token))
+        .send({ docType });
+      expect(req.status).toBe(201);
+      const issued = await request(app)
+        .post(`/api/v1/documents/${req.body.id}/issue`)
+        .set(authHeader(dirToken))
+        .send({ fields });
+      expect(issued.status).toBe(200);
+      return issued.body.docNumber as string;
+    };
+
+    const leaving = await issue('leaving_certificate', { employeeName: 'A B', relievingDate: '2026-01-01' });
+    const internship = await issue('internship_certificate', {
+      internName: 'A B', institution: 'X', domain: 'Y', internshipFrom: '2026-01-01', internshipTo: '2026-02-01',
+    });
+    expect(leaving).toBeTruthy();
+    expect(internship).toBeTruthy();
+    // Both use the same prefix family, so they must share one counter.
+    expect(leaving).not.toBe(internship);
+  });
 });

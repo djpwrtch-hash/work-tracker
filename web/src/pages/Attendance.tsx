@@ -1865,7 +1865,7 @@ export default function AttendancePage() {
         <div className="space-y-4">
           <div>
             <label className="block text-sm text-slate-300 mb-1">Date *</label>
-            <input type="date" value={extraWork.date} max={new Date().toISOString().split('T')[0]} onChange={(e) => setExtraWork({ ...extraWork, date: e.target.value })} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
+            <input type="date" value={extraWork.date} max={getISTToday(now)} onChange={(e) => setExtraWork({ ...extraWork, date: e.target.value })} className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm text-white" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

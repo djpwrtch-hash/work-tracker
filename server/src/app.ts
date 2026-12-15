@@ -42,6 +42,7 @@ import filesRoutes from './modules/files/files.routes.js';
 import profilePhotoRoutes from './modules/profile-photo/profile-photo.routes.js';
 import messagesRoutes from './modules/messages/messages.routes.js';
 import securityRoutes from './modules/security/security.routes.js';
+import appraisalsRoutes from './modules/appraisals/appraisals.routes.js';
 
 const swaggerCsp = helmet({
   contentSecurityPolicy: {
@@ -282,6 +283,7 @@ export function createApp() {
   app.use(`${api}/profile-photo`, profilePhotoRoutes);
   app.use(`${api}/messages`, messagesRoutes);
   app.use(`${api}/security`, securityRoutes);
+  app.use(`${api}/appraisals`, appraisalsRoutes);
 
   // API docs are opt-in in production and always protected by HTTP Basic auth.
   const docsEnabled = process.env.ENABLE_API_DOCS != null

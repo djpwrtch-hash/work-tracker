@@ -150,7 +150,14 @@ export class DocumentsService {
     const offset = (page - 1) * limit;
     const rows = await db.prepare(`${SELECT} ${where} ORDER BY d.created_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
     const total = (await db.prepare(`SELECT COUNT(*) AS c FROM document_requests d ${where}`).get(...params) as any).c;
-    const pendingCount = (await db.prepare("SELECT COUNT(*) AS c FROM document_requests WHERE status = 'pending'").get() as any).c;
+    // Pending badge follows the same user scope as the list (employees only see
+    // their own requests), not a company-wide count.
+    const scopeConds: string[] = [];
+    const scopeParams: any[] = [];
+    if (!isAdminRole(role)) { scopeConds.push('d.user_id = ?'); scopeParams.push(userId); }
+    else if (query.userId) { scopeConds.push('d.user_id = ?'); scopeParams.push(query.userId); }
+    const scopeWhere = scopeConds.length ? `WHERE ${scopeConds.join(' AND ')} AND` : 'WHERE';
+    const pendingCount = (await db.prepare(`SELECT COUNT(*) AS c FROM document_requests d ${scopeWhere} d.status = 'pending'`).get(...scopeParams) as any).c;
     return { documents: rows.map(mapDoc), total, page, limit, pendingCount };
   }
 
@@ -251,20 +258,41 @@ export class DocumentsService {
     const updated = await db.transaction(async () => {
       const year = new Date().getFullYear();
       const code = DOC_TYPE_CODES[doc.doc_type as DocType] ?? 'DOC';
-      const seq = (await db.prepare(
-        "SELECT COUNT(*) AS c FROM document_requests WHERE doc_type = ? AND status = 'issued' AND YEAR(issued_at) = ?"
-      ).get(doc.doc_type, year) as any).c;
-      let dn: string | null;
+      const yy = year.toString().slice(-2);
+
+      // Reference numbers come from an atomic per-prefix/year counter. The old
+      // COUNT(*)+1 scheme handed the same number to concurrent issues.
+      let dn: string | null = null;
+      let group: string | null = null;
+      let seedLike = '';
+      let format: (seq: number) => string = () => '';
       if (doc.doc_type === 'appointment_letter') {
-        dn = `SSPT/HR/${year}/${String(seq + 1).padStart(4, '0')}`;
-      } else if (doc.doc_type === 'leaving_certificate') {
-        dn = `SSPTPL/HR /${year.toString().slice(-2)}/${String(seq + 1).padStart(4, '0')}`;
-      } else if (doc.doc_type === 'internship_certificate') {
-        dn = `SSPTPL/HR /${year.toString().slice(-2)}/${String(seq + 1).padStart(4, '0')}`;
-      } else if (doc.doc_type === 'experience_certificate') {
-        dn = null; // Experience certificates don't have reference numbers
-      } else {
-        dn = `WT-${code}-${year}-${String(seq + 1).padStart(4, '0')}`;
+        group = 'appointment'; seedLike = `SSPT/HR/${year}/%`;
+        format = (seq) => `SSPT/HR/${year}/${String(seq).padStart(4, '0')}`;
+      } else if (doc.doc_type === 'leaving_certificate' || doc.doc_type === 'internship_certificate') {
+        // Both share one prefix, so they must share the counter to stay unique.
+        group = 'ssptpl-hr'; seedLike = `SSPTPL/HR /${yy}/%`;
+        format = (seq) => `SSPTPL/HR /${yy}/${String(seq).padStart(4, '0')}`;
+      } else if (doc.doc_type !== 'experience_certificate') {
+        group = `wt-${code}`; seedLike = `WT-${code}-${year}-%`;
+        format = (seq) => `WT-${code}-${year}-${String(seq).padStart(4, '0')}`;
+      }
+
+      if (group) {
+        // Seed from the highest existing number, not COUNT(*): deleting a user
+        // cascades their issued requests away, and a count would then collide
+        // with a surviving number.
+        const sep = group.startsWith('wt-') ? '-' : '/';
+        const seeded = (await db.prepare(
+          "SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(doc_number, ?, -1) AS UNSIGNED)), 0) AS m FROM document_requests WHERE status = 'issued' AND doc_number LIKE ?"
+        ).get(sep, seedLike) as any).m;
+        await db.prepare(
+          'INSERT INTO document_sequences (prefix, year, seq) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE seq = GREATEST(seq, VALUES(seq))'
+        ).run(group, year, Number(seeded));
+        const row = await db.prepare('SELECT seq FROM document_sequences WHERE prefix = ? AND year = ? FOR UPDATE').get(group, year) as any;
+        const seq = Number(row?.seq ?? 0) + 1;
+        await db.prepare('UPDATE document_sequences SET seq = ? WHERE prefix = ? AND year = ?').run(seq, group, year);
+        dn = format(seq);
       }
 
       await db.prepare("UPDATE document_requests SET status = 'issued', fields = ?, doc_number = ?, issued_by_id = ?, issued_at = NOW(), updated_at = NOW() WHERE id = ?")

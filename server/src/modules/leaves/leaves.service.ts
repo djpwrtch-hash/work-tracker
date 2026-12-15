@@ -240,9 +240,18 @@ export class LeavesService {
     const halfDayPeriod = duration === 'half_day' ? input.halfDayPeriod ?? 'morning' : null;
 
     const leaveRecord = await (await db.transaction(async () => {
-      // Overlap check inside transaction for atomicity
-      const overlap = await db.prepare("SELECT id FROM leaves WHERE user_id = ? AND status IN ('pending', 'approved') AND NOT (end_date < ? OR start_date > ?)").get(userId, startDate, endDate);
-      if (overlap) throw new AppError(409, 'Leave request overlaps with existing leave');
+      // Overlap check inside transaction for atomicity. Cancelled dates are
+      // free again, so only a non-cancelled day in the intersection conflicts.
+      const overlapping = await db.prepare(
+        "SELECT start_date, end_date, cancelled_dates FROM leaves WHERE user_id = ? AND status IN ('pending', 'approved') AND NOT (end_date < ? OR start_date > ?)"
+      ).all(userId, startDate, endDate) as any[];
+      const hasConflict = overlapping.some((row: any) => {
+        const cancelled = new Set(parseJsonArray(row.cancelled_dates));
+        const from = dateOnly(row.start_date) > startDate ? dateOnly(row.start_date) : startDate;
+        const to = dateOnly(row.end_date) < endDate ? dateOnly(row.end_date) : endDate;
+        return iterDates(from, to).some((d) => !cancelled.has(d));
+      });
+      if (hasConflict) throw new AppError(409, 'Leave request overlaps with existing leave');
       const id = uuid();
       // A leave must cover at least one working day: Sundays and holidays that
       // apply to this user are not working days, so there is nothing to take
