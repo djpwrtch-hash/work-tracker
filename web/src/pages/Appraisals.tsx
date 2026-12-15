@@ -3,6 +3,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, getApiError } from '@/lib/api';
 import { statusColor, formatHoursAsDuration, formatOvertimeHours } from '@/lib/utils';
+import { setFormValueAt } from '@/lib/appraisalForm';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, Loader2, ArrowUp, ArrowDown, X, Trash2 } from 'lucide-react';
@@ -94,21 +95,10 @@ function isWeekend(date: string): boolean {
   return day === 0 || day === 6;
 }
 
-function setFormValueAt(prev: any, path: any[], value: any): any {
-  const next = prev ? JSON.parse(JSON.stringify(prev)) : {};
-  let cur: any = next;
-  for (let i = 0; i < path.length - 1; i++) {
-    const key = path[i];
-    if (cur[key] === null || typeof cur[key] !== 'object' || Array.isArray(cur[key])) cur[key] = {};
-    cur = cur[key];
-  }
-  cur[path[path.length - 1]] = value;
-  return next;
-}
-
 function buildAppraisalFormValues(employee: any, form: any): any {
   const empInfo = employee?.employee ?? employee ?? {};
-  const bestWorks = ((employee?.performance?.bestWorks ?? []) as any[]).map((b: any) => b?.title).filter((t: any) => !!t).slice(0, 5);
+  const bestWorkItems: any[] = Array.isArray(employee?.performance?.bestWorks) ? employee.performance.bestWorks : [];
+  const bestWorks = bestWorkItems.map((b: any) => b?.title).filter((t: any) => !!t).slice(0, 5);
   const base: any = {
     employee_data: {
       name: `${empInfo?.firstName ?? ''} ${empInfo?.lastName ?? ''}`.trim(),
@@ -172,8 +162,10 @@ function buildAppraisalData(values: any): any {
   const data: any = {};
   if (values?.employee_data) data.employee_data = { ...values.employee_data };
   if (values?.works) {
+    const workRatings = Array.isArray(values.works.workRatings) ? values.works.workRatings : [];
+    const teamMateOrder = Array.isArray(values.works.teamMateOrder) ? values.works.teamMateOrder : [];
     data.works = {
-      workRatings: (values.works.workRatings ?? [])
+      workRatings: workRatings
         .filter((w: any) => String(w?.work ?? '').trim().length > 0)
         .slice(0, 5)
         .map((w: any) => ({ work: String(w.work).trim(), ratings: normalizeRatings(w.ratings) })),
@@ -181,19 +173,21 @@ function buildAppraisalData(values: any): any {
       trainingSuggestions: values.works.trainingSuggestions ?? '',
       nextWorkPlan: values.works.nextWorkPlan ?? '',
       nextStrategy: values.works.nextStrategy ?? '',
-      teamMateOrder: (values.works.teamMateOrder ?? []).filter(Boolean),
+      teamMateOrder: teamMateOrder.filter(Boolean),
     };
   }
   if (values?.competencies) {
+    const items = Array.isArray(values.competencies.items) ? values.competencies.items : [];
     data.competencies = {
-      items: (values.competencies.items ?? []).map((c: any) => ({ label: c?.label ?? '', selfAppraisal: Number(c?.selfAppraisal ?? 0), officerComment: c?.officerComment ?? '' })),
+      items: items.map((c: any) => ({ label: c?.label ?? '', selfAppraisal: Number(c?.selfAppraisal ?? 0), officerComment: c?.officerComment ?? '' })),
       overall: values.competencies.overall === null || values.competencies.overall === undefined || values.competencies.overall === '' ? null : Number(values.competencies.overall),
       overallComment: values.competencies.overallComment ?? '',
     };
   }
   if (values?.proposal_report) {
+    const items = Array.isArray(values.proposal_report.items) ? values.proposal_report.items : [];
     data.proposal_report = {
-      items: (values.proposal_report.items ?? []).map((it: any) => ({
+      items: items.map((it: any) => ({
         key: it?.key,
         label: it?.label ?? '',
         done: !!it?.done,
@@ -544,8 +538,11 @@ interface AppraisalFormModalProps {
 
 function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }: AppraisalFormModalProps) {
   const [newMate, setNewMate] = useState('');
-  const workRatings: any[] = values?.works?.workRatings ?? [];
-  const teamMateOrder: string[] = values?.works?.teamMateOrder ?? [];
+  const workRatings: any[] = Array.isArray(values?.works?.workRatings) ? values.works.workRatings : [];
+  const teamMateOrder: string[] = Array.isArray(values?.works?.teamMateOrder) ? values.works.teamMateOrder : [];
+  const competencyItems: any[] = Array.isArray(values?.competencies?.items) ? values.competencies.items : [];
+  const proposalItems: any[] = Array.isArray(values?.proposal_report?.items) ? values.proposal_report.items : [];
+  const listEntries: any[] = Array.isArray(values?.lists?.entries) ? values.lists.entries : [];
 
   const addWork = () => {
     if (workRatings.length >= 5) return;
@@ -637,7 +634,7 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
             <div className="hidden sm:grid grid-cols-[1fr_90px_1fr] gap-2 text-[11px] uppercase tracking-wide text-slate-500">
               <span>Competency</span><span>Self %</span><span>Reporting Officer's comment</span>
             </div>
-            {(values?.competencies?.items ?? []).map((c: any, i: number) => (
+            {(competencyItems).map((c: any, i: number) => (
               <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_90px_1fr] gap-2 sm:items-center">
                 <span className="text-sm text-slate-200">{c?.label}</span>
                 <input type="number" min={0} max={100} className={smallNumCls} value={c?.selfAppraisal ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'selfAppraisal'], e.target.value === '' ? 0 : Number(e.target.value))} />
@@ -652,7 +649,7 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
           </SectionCard>
 
           <SectionCard title="Proposal / Report Checklist" subtitle="Mark what was done and whether it was within the time line.">
-            {(values?.proposal_report?.items ?? []).map((it: any, i: number) => (
+            {proposalItems.map((it: any, i: number) => (
               <div key={i} className="grid grid-cols-1 sm:grid-cols-[auto_1fr_120px_140px] gap-2 sm:items-center">
                 <input type="checkbox" checked={!!it?.done} onChange={(e) => setValue(['proposal_report', 'items', i, 'done'], e.target.checked)} className="h-4 w-4 accent-violet-600" />
                 <span className="text-sm text-slate-300">{it?.label ?? ''}</span>
@@ -670,7 +667,7 @@ function AppraisalFormModal({ values, setValue, onSubmit, submitting, onClose }:
             <div className="hidden sm:grid grid-cols-[150px_1fr_1fr] gap-2 text-[11px] uppercase tracking-wide text-slate-500">
               <span /><span>In last month</span><span>For the next month</span>
             </div>
-            {(values?.lists?.entries ?? []).map((e: any, i: number) => (
+            {listEntries.map((e: any, i: number) => (
               <div key={i} className="grid grid-cols-1 sm:grid-cols-[150px_1fr_1fr] gap-2 sm:items-center">
                 <span className="text-xs text-slate-400">{LIST_LABELS[i] ?? `Item ${i + 1}`}</span>
                 <input className={inputCls} value={e?.from ?? ''} onChange={(ev) => setValue(['lists', 'entries', i, 'from'], ev.target.value)} />
@@ -764,7 +761,7 @@ export default function AppraisalsPage() {
     retry: false,
     enabled: isDirectorOrHr && !loading && !!user,
   });
-  const employeeOptions: any[] = usersData?.users ?? [];
+  const employeeOptions: any[] = Array.isArray(usersData?.users) ? usersData.users : [];
 
   const { data: summary, isLoading, isError } = useQuery({
     queryKey: ['appraisals', year, month, effectiveEmployee],
@@ -772,7 +769,7 @@ export default function AppraisalsPage() {
     enabled: !loading && !!user && !!effectiveEmployee,
   });
 
-  const employees: any[] = (summary as any)?.employees ?? [];
+  const employees: any[] = Array.isArray((summary as any)?.employees) ? (summary as any).employees : [];
 
   const saveAppraisal = useMutation({
     mutationFn: async (vars: { form: any | null; values: any }) => {
