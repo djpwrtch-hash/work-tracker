@@ -52,6 +52,7 @@ function mapForm(row: any, dataRows: any[] = []) {
       employeeId: row.employee_id,
       designation: row.designation ?? null,
       qualification: row.qualification ?? null,
+      joiningDate: row.joining_date ? String(row.joining_date).slice(0, 10) : null,
     },
     data: parsePayloads(dataRows),
     createdAt: row.created_at,
@@ -59,8 +60,30 @@ function mapForm(row: any, dataRows: any[] = []) {
   };
 }
 
-const FORM_JOIN = `SELECT f.*, u.first_name, u.last_name, u.employee_id, u.designation, u.qualification
+const FORM_JOIN = `SELECT f.*, u.first_name, u.last_name, u.employee_id, u.designation, u.qualification, u.joining_date
   FROM appraisal_forms f JOIN users u ON f.user_id = u.id`;
+
+/**
+ * Fill employee_data from the users table. Values typed in the form win, but
+ * anything blank/missing (notably D.O.J.) comes from the database so the form
+ * never shows empty profile data that already exists.
+ */
+function mergeUserDefaults(section: any, user: any) {
+  const defaults: Record<string, string> = {
+    name: `${user?.first_name ?? ''} ${user?.last_name ?? ''}`.trim(),
+    designation: user?.designation ?? '',
+    grade: '',
+    qualification: user?.qualification ?? '',
+    joiningDate: user?.joining_date ? String(user.joining_date).slice(0, 10) : '',
+  };
+  const provided = section && typeof section === 'object' ? section : {};
+  const out: Record<string, any> = { ...defaults };
+  for (const key of Object.keys(defaults)) {
+    const value = (provided as any)[key];
+    if (typeof value === 'string' && value.trim() !== '') out[key] = value;
+  }
+  return out;
+}
 
 async function loadFormById(id: string) {
   const row = await db.prepare(`${FORM_JOIN} WHERE f.id = ?`).get(id) as any;
@@ -230,18 +253,15 @@ export class AppraisalsService {
     if (input.data && typeof input.data === 'object') {
       for (const [section, payload] of Object.entries(input.data)) {
         if (payload === undefined) continue;
-        data[section] = validateSectionPayload(section, payload);
+        data[section] = validateSectionPayload(
+          section,
+          section === 'employee_data' ? mergeUserDefaults(payload, user) : payload,
+        );
       }
     }
-    if (!data.employee_data) {
-      data.employee_data = {
-        name: `${user.first_name} ${user.last_name}`.trim(),
-        designation: user.designation ?? '',
-        grade: '',
-        qualification: user.qualification ?? '',
-        joiningDate: user.joining_date ? String(user.joining_date).slice(0, 10) : '',
-      };
-    }
+    // Always backfill profile data (name/designation/qualification/D.O.J.) that
+    // was left blank in the payload from the users table.
+    data.employee_data = mergeUserDefaults(data.employee_data, user);
     // Leave figures live in the database (leaves table) - snapshot them into the
     // form instead of asking the employee to type them.
     if (!data.leave_status) {
@@ -326,9 +346,16 @@ export class AppraisalsService {
     }
 
     const validated: Array<[string, any]> = [];
+    const needsUserDefaults = sections.includes('employee_data');
+    const owner = needsUserDefaults
+      ? await db.prepare('SELECT first_name, last_name, designation, qualification, joining_date FROM users WHERE id = ?').get(form.user_id) as any
+      : null;
     for (const [section, payload] of Object.entries(input.data ?? {})) {
       if (payload === undefined) continue;
-      validated.push([section, validateSectionPayload(section, payload)]);
+      validated.push([
+        section,
+        validateSectionPayload(section, section === 'employee_data' ? mergeUserDefaults(payload, owner) : payload),
+      ]);
     }
 
     await db.transaction(async () => {
@@ -350,9 +377,14 @@ export class AppraisalsService {
     const dataRows = await db.prepare('SELECT section, payload FROM appraisal_form_data WHERE form_id = ?').all(id) as any[];
     const data = parsePayloads(dataRows) ?? {};
     const missing: string[] = [];
-    if (!data.employee_data) missing.push('Employee Data');
+    if (!data.employee_data || !String(data.employee_data.name ?? '').trim()) missing.push('Employee Data');
     if (!Array.isArray(data.works?.workRatings) || data.works.workRatings.length === 0) missing.push('Works Rating (at least one work)');
     if (!Array.isArray(data.competencies?.items) || data.competencies.items.length === 0) missing.push('Functional Competencies');
+    if (!Array.isArray(data.proposal_report?.items) || data.proposal_report.items.length === 0) missing.push('Proposal / Report Checklist');
+    const listEntries = Array.isArray(data.lists?.entries) ? data.lists.entries : [];
+    if (!listEntries.some((e: any) => String(e?.from ?? '').trim() || String(e?.to ?? '').trim())) missing.push('Last Month → Next Month');
+    if (!String(data.punctuality?.status ?? '').trim()) missing.push('Punctuality status');
+    if (!String(data.signatures?.employee ?? '').trim()) missing.push('Employee signature');
     if (missing.length > 0) throw new AppError(400, `Complete the form before submitting: ${missing.join(', ')}`);
 
     await db.prepare("UPDATE appraisal_forms SET status = 'submitted', submitted_at = NOW(), updated_at = NOW() WHERE id = ?").run(id);
@@ -401,8 +433,8 @@ export class AppraisalsService {
     }
 
     const users = targetUserId
-      ? await db.prepare('SELECT id, employee_id, first_name, last_name, designation, qualification FROM users WHERE id = ?').all(targetUserId) as any[]
-      : await db.prepare('SELECT id, employee_id, first_name, last_name, designation, qualification FROM users WHERE status = \'active\' ORDER BY first_name, last_name').all() as any[];
+      ? await db.prepare('SELECT id, employee_id, first_name, last_name, designation, qualification, joining_date FROM users WHERE id = ?').all(targetUserId) as any[]
+      : await db.prepare('SELECT id, employee_id, first_name, last_name, designation, qualification, joining_date FROM users WHERE status = \'active\' ORDER BY first_name, last_name').all() as any[];
 
     const employees = [];
     for (const user of users) {
@@ -441,6 +473,7 @@ export class AppraisalsService {
           employeeId: user.employee_id,
           designation: user.designation ?? null,
           qualification: user.qualification ?? null,
+          joiningDate: user.joining_date ? String(user.joining_date).slice(0, 10) : null,
         },
         form,
         attendance,

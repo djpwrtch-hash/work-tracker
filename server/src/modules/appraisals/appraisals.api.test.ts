@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { app, createUser, loginAs, authHeader } from '../../test/helpers.js';
+import db from '../../db/index.js';
 
 const YEAR = 2026;
 const MONTH = 4;
@@ -189,6 +190,57 @@ describe('appraisal form lifecycle', () => {
     const submit = await request(app).post(`/api/v1/appraisals/${create.body.id}/submit`).set(authHeader(token));
     expect(submit.status).toBe(400);
     expect(String(submit.body.error)).toContain('Complete the form');
+  });
+
+  it('submit requires punctuality, employee signature and last/next month lists', async () => {
+    const user = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(user.email, 'Password123!');
+    const data = {
+      ...fullData,
+      lists: { entries: fullData.lists.entries.map(() => ({ from: '', to: '' })) },
+      punctuality: { status: '', bottomLineImprovement: '' },
+      signatures: { employee: '', immediateSuperior: '' },
+    };
+    const create = await request(app).post('/api/v1/appraisals').set(authHeader(token)).send({ year: YEAR, month: MONTH, data });
+    expect(create.status).toBe(201);
+    const submit = await request(app).post(`/api/v1/appraisals/${create.body.id}/submit`).set(authHeader(token));
+    expect(submit.status).toBe(400);
+    const message = String(submit.body.error);
+    expect(message).toContain('Last Month');
+    expect(message).toContain('Punctuality status');
+    expect(message).toContain('Employee signature');
+  });
+
+  it('prefills blank profile fields including D.O.J. from the users table', async () => {
+    const user = await createUser({ firstName: 'Dee', lastName: 'Ohjay', password: 'Password123!' });
+    await db.prepare('UPDATE users SET joining_date = ?, designation = ?, qualification = ? WHERE id = ?')
+      .run('2024-03-11', 'Engineer', 'B.Sc', user.id);
+    const { token } = await loginAs(user.email, 'Password123!');
+
+    const create = await request(app)
+      .post('/api/v1/appraisals')
+      .set(authHeader(token))
+      .send({
+        year: YEAR,
+        month: MONTH,
+        data: { ...fullData, employee_data: { name: 'Dee Ohjay', designation: '', grade: 'B', qualification: '', joiningDate: '' } },
+      });
+    expect(create.status).toBe(201);
+    // Typed values win, blank ones come from the database.
+    expect(create.body.data.employee_data).toEqual({
+      name: 'Dee Ohjay',
+      designation: 'Engineer',
+      grade: 'B',
+      qualification: 'B.Sc',
+      joiningDate: '2024-03-11',
+    });
+
+    const summary = await request(app)
+      .get(`/api/v1/appraisals/summary?year=${YEAR}&month=${MONTH}`)
+      .set(authHeader(token));
+    expect(summary.status).toBe(200);
+    expect(summary.body.employees[0].employee.joiningDate).toBe('2024-03-11');
+    expect(summary.body.employees[0].form.data.employee_data.joiningDate).toBe('2024-03-11');
   });
 
   it('reviewer can add officer comments while submitted, but not edit other sections', async () => {

@@ -105,7 +105,7 @@ function buildAppraisalFormValues(employee: any, form: any): any {
       designation: empInfo?.designation ?? '',
       grade: '',
       qualification: empInfo?.qualification ?? '',
-      joiningDate: '',
+      joiningDate: empInfo?.joiningDate ? String(empInfo.joiningDate).slice(0, 10) : '',
     },
     works: {
       workRatings: bestWorks.length > 0
@@ -141,7 +141,14 @@ function buildAppraisalFormValues(employee: any, form: any): any {
   return {
     ...base,
     ...d,
-    employee_data: { ...base.employee_data, ...(d.employee_data ?? {}) },
+    employee_data: (() => {
+      // Keep the live profile (notably D.O.J.) when the saved section left it blank.
+      const merged = { ...base.employee_data, ...(d.employee_data ?? {}) };
+      for (const key of ['name', 'designation', 'qualification', 'joiningDate']) {
+        if (!String(merged[key] ?? '').trim()) merged[key] = base.employee_data[key];
+      }
+      return merged;
+    })(),
     works: mergedWorks,
     competencies: {
       ...base.competencies,
@@ -477,9 +484,43 @@ function Performance({ performance }: { performance: any }) {
 function FormExtras({ formData }: { formData: any }) {
   const p = formData?.punctuality ?? null;
   const s = formData?.signatures ?? null;
-  if (!p && !s) return null;
+  const proposalItems: any[] = Array.isArray(formData?.proposal_report?.items) ? formData.proposal_report.items : [];
+  const listEntries: any[] = Array.isArray(formData?.lists?.entries) ? formData.lists.entries : [];
+  const filledLists = listEntries
+    .map((e: any, i: number) => ({ entry: e, index: i }))
+    .filter(({ entry }) => String(entry?.from ?? '').trim() || String(entry?.to ?? '').trim());
+  if (!p && !s && proposalItems.length === 0 && filledLists.length === 0) return null;
   return (
-    <div className="space-y-2 text-sm">
+    <div className="space-y-4 text-sm">
+      {proposalItems.length > 0 ? (
+        <div>
+          <h4 className="text-sm font-semibold text-white mb-2">Proposal / Report Checklist</h4>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1">
+            {proposalItems.map((it: any, i: number) => (
+              <div key={it?.key ?? i} className="flex items-center gap-2 text-xs">
+                <span className={it?.done ? 'text-emerald-400' : 'text-slate-600'}>{it?.done ? '✔' : '○'}</span>
+                <span className={`flex-1 ${it?.done ? 'text-slate-300' : 'text-slate-500'}`}>{it?.label ?? ''}</span>
+                {it?.withinTime === true ? <span className="text-emerald-400">Within time</span> : it?.withinTime === false ? <span className="text-rose-400">Late</span> : null}
+                {it?.timeLine ? <span className="text-slate-500">· {it.timeLine}</span> : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {filledLists.length > 0 ? (
+        <div>
+          <h4 className="text-sm font-semibold text-white mb-2">Last Month → Next Month</h4>
+          <div className="space-y-1">
+            {filledLists.map(({ entry, index }) => (
+              <div key={index} className="grid grid-cols-1 sm:grid-cols-[150px_1fr_1fr] gap-1 sm:gap-2 text-xs">
+                <span className="text-slate-400">{LIST_LABELS[index] ?? `Item ${index + 1}`}</span>
+                <span className="text-slate-300">{disp(entry?.from)}</span>
+                <span className="text-slate-300">{disp(entry?.to)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {p ? (
         <div className="flex gap-4 flex-wrap">
           <span className="text-slate-400">Punctuality Status:</span>
@@ -719,13 +760,13 @@ function AppraisalFormModal({ title, values, setValue, onSubmit, submitting, onC
               <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_90px_1fr] gap-2 sm:items-center">
                 <span className="text-sm text-slate-200">{c?.label}</span>
                 <input type="number" min={0} max={100} className={smallNumCls} value={c?.selfAppraisal ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'selfAppraisal'], e.target.value === '' ? 0 : Number(e.target.value))} />
-                <input className={inputCls} placeholder="Officer's comment" value={c?.officerComment ?? ''} onChange={(e) => setValue(['competencies', 'items', i, 'officerComment'], e.target.value)} />
+                <span className="text-sm text-slate-400 italic py-2">{c?.officerComment || 'Added by the Reporting Officer'}</span>
               </div>
             ))}
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_90px_1fr] gap-2 sm:items-center">
               <span className="text-sm text-slate-200">Overall Rating</span>
               <input type="number" min={0} max={100} className={smallNumCls} value={values?.competencies?.overall ?? ''} onChange={(e) => setValue(['competencies', 'overall'], e.target.value === '' ? null : Number(e.target.value))} />
-              <input className={inputCls} placeholder="Overall comment" value={values?.competencies?.overallComment ?? ''} onChange={(e) => setValue(['competencies', 'overallComment'], e.target.value)} />
+              <span className="text-sm text-slate-400 italic py-2">{values?.competencies?.overallComment || 'Added by the Reporting Officer'}</span>
             </div>
           </SectionCard>
 
@@ -792,13 +833,13 @@ function AppraisalFormModal({ title, values, setValue, onSubmit, submitting, onC
             ) : null}
           </SectionCard>
 
-          <SectionCard title="Signatures">
+          <SectionCard title="Signatures" subtitle="You sign as the employee; the Immediate Superior signature is added by the Reporting Officer during review.">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label="Employee">
                 <input className={inputCls} value={values?.signatures?.employee ?? ''} onChange={(e) => setValue(['signatures', 'employee'], e.target.value)} />
               </Field>
               <Field label="Immediate Superior">
-                <input className={inputCls} value={values?.signatures?.immediateSuperior ?? ''} onChange={(e) => setValue(['signatures', 'immediateSuperior'], e.target.value)} />
+                <span className={`${inputCls} block text-slate-400 italic`}>{values?.signatures?.immediateSuperior || 'Added by the Reporting Officer'}</span>
               </Field>
             </div>
           </SectionCard>
@@ -993,6 +1034,7 @@ export default function AppraisalsPage() {
                       <div className="flex items-center gap-3 text-xs text-slate-400 flex-wrap">
                         <span>{empInfo?.designation || '—'}</span>
                         <span>Grade: {grade}</span>
+                        <span>D.O.J.: {formData?.employee_data?.joiningDate || empInfo?.joiningDate || '—'}</span>
                         {form?.reviewComment ? <span className="text-rose-400">Review: {form.reviewComment}</span> : null}
                       </div>
                     </div>
