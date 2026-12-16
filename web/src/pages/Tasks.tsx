@@ -172,7 +172,7 @@ export default function TasksPage() {
       });
       return { prev };
     },
-    onError: (_e, _vars, ctx) => { if (ctx?.prev) ctx.prev.forEach(([k, d]: any[]) => qc.setQueryData(k, d)); setError('Failed to update status'); },
+    onError: (e, _vars, ctx) => { if (ctx?.prev) ctx.prev.forEach(([k, d]: any[]) => qc.setQueryData(k, d)); setError(getApiError(e, 'Failed to update status')); },
     onSettled: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['taskStats'] }); qc.invalidateQueries({ queryKey: ['taskStatsAdmin'] }); qc.invalidateQueries({ queryKey: ['employeeProgress'] }); },
   });
 
@@ -190,13 +190,16 @@ export default function TasksPage() {
     { header: 'Priority', key: 'priority', render: (t: any) => <Badge className={statusColor(t.priority)}>{t.priority}</Badge> },
     { header: 'Status', key: 'status', render: (t: any) => {
       const isAssigned = (t.assignees ?? []).some((a: any) => a.userId === user?.id);
+      // Prefer the server-computed permission; fall back to the assignee check.
+      const canUpdate = t.canUpdateStatus ?? isAssigned;
       return (
         <select value={t.status} onChange={(e) => updateStatus.mutate({ id: t.id, status: e.target.value })}
-          className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white"
-          title={isAssigned ? 'Update your assigned task' : 'Only assigned people can start or complete task time'}>
+          disabled={!canUpdate || updateStatus.isPending}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-white disabled:opacity-50 disabled:cursor-not-allowed"
+          title={canUpdate ? 'Update task status' : 'Only the assigned employee can update this task'}>
           <option value="pending">Pending</option>
-          <option value="in_progress" disabled={!isAssigned}>In Progress</option>
-          <option value="completed" disabled={!isAssigned}>Completed</option>
+          <option value="in_progress">In Progress</option>
+          <option value="completed">Completed</option>
           <option value="on_hold">On Hold</option>
           <option value="cancelled">Cancelled</option>
         </select>

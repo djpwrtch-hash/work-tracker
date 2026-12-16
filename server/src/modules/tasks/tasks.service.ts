@@ -188,7 +188,14 @@ export class TasksService {
       const assignees = allAssignees.filter(a => a.task_id === t.id);
       const creator = creatorMap.get(t.created_by_id) as any;
       const taskAssignedAt = assignees[0]?.assigned_at ?? t.created_at;
-      return { ...mapTask(t, procMap.get(t.id) ?? [], taskAssignedAt), createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null, assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })) };
+      const isAssignee = assignees.some((a: any) => a.user_id === userId);
+      return {
+        ...mapTask(t, procMap.get(t.id) ?? [], taskAssignedAt),
+        createdByName: creator ? `${creator.first_name} ${creator.last_name}` : null,
+        assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })),
+        isAssignee,
+        canUpdateStatus: isAssignee,
+      };
     });
     return { tasks: enriched, total: count, page, limit };
   }
@@ -216,7 +223,15 @@ export class TasksService {
     }));
     const processes = (await db.prepare('SELECT process_id, label_snapshot, sort_order FROM task_process_selections WHERE task_id = ? ORDER BY sort_order, created_at').all(id) as any[])
       .map((p: any) => ({ processId: p.process_id, label: p.label_snapshot, sortOrder: p.sort_order }));
-    return { ...mapTask(t, processes, taskAssignment?.assigned_at ?? t.created_at), assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })), comments, approvals };
+    const isAssignee = (assignees as any[]).some((a: any) => a.user_id === userId);
+    return {
+      ...mapTask(t, processes, taskAssignment?.assigned_at ?? t.created_at),
+      assignees: assignees.map((a: any) => ({ userId: a.user_id, firstName: a.first_name, lastName: a.last_name, employeeId: a.employee_id, assignedAt: a.assigned_at })),
+      isAssignee,
+      canUpdateStatus: isAssignee,
+      comments,
+      approvals,
+    };
   }
 
   static async update(id: string, input: any, userId?: string, role?: string) {
@@ -271,38 +286,32 @@ export class TasksService {
       const current = existing.status;
       let completingTask = false;
       if (input.status) {
-        const transitions: Record<string, string[]> = {
-          pending: ['in_progress', 'completed', 'cancelled'],
-          in_progress: ['pending', 'completed', 'cancelled', 'on_hold'],
-          completed: ['pending', 'in_progress'],
-          cancelled: ['pending', 'in_progress'],
-          on_hold: ['in_progress', 'cancelled'],
-        };
-        if (input.status !== current && !(transitions[current] ?? []).includes(input.status)) {
-          throw new AppError(400, `Invalid status transition: ${current} -> ${input.status}`);
-        }
-        sets.push('status = ?'); params.push(input.status);
-        if (input.status === 'in_progress' && !existing.started_at) sets.push("started_at = NOW()");
-        if (input.status === 'on_hold' && current !== 'on_hold' && existing.started_at) {
-          // Freeze the accumulated time when work is paused, so days spent on
-          // hold never count towards the task's actual hours. Only a real
-          // in-progress run has a start time to measure (a repeated on_hold
-          // update must not add the idle time again).
-          sets.push(`actual_hours = GREATEST(0, ROUND((COALESCE(actual_hours, 0) * 3600 + TIMESTAMPDIFF(SECOND, started_at, NOW())) / 3600.0, 2))`);
-          sets.push('started_at = NULL');
-        }
-        if (input.status === 'completed' && current !== 'completed') {
-          completingTask = true;
-          sets.push("completed_at = NOW()");
-          if (!existing.started_at) sets.push("started_at = COALESCE(started_at, created_at, NOW())");
-          // Keep time accrued before an on-hold pause and add the current run.
-          sets.push(`actual_hours = GREATEST(0, ROUND((COALESCE(actual_hours, 0) * 3600 + TIMESTAMPDIFF(SECOND, COALESCE(started_at, created_at, NOW()), NOW())) / 3600.0, 2))`);
-        }
-        if (input.status !== 'completed') sets.push('completed_at = NULL');
-        if (input.status === 'pending') {
+        // Any status may move to any other status; time accounting is driven
+        // by whether a run is currently active (in_progress + started_at).
+        const next = input.status;
+        const hasActiveRun = current === 'in_progress' && !!existing.started_at;
+        const bankRun = () => sets.push(`actual_hours = GREATEST(0, ROUND((COALESCE(actual_hours, 0) * 3600 + TIMESTAMPDIFF(SECOND, started_at, NOW())) / 3600.0, 2))`);
+
+        sets.push('status = ?'); params.push(next);
+
+        if (next === 'in_progress') {
+          // Resume/start a fresh run only when the clock is stopped.
+          if (!existing.started_at || current !== 'in_progress') sets.push('started_at = NOW()');
+        } else if (next === 'on_hold' || next === 'cancelled' || next === 'completed') {
+          // Clock stops: bank the active run before clearing started_at (the
+          // column order matters - actual_hours is computed from started_at).
+          if (hasActiveRun) bankRun();
+          else if (next === 'completed') sets.push('actual_hours = COALESCE(actual_hours, 0)');
+          // Completed keeps its original start time for project-time reporting;
+          // paused/cancelled tasks have no active run, so the clock is cleared.
+          if (next !== 'completed') sets.push('started_at = NULL');
+          if (next === 'completed' && current !== 'completed') sets.push('completed_at = NOW()');
+        } else if (next === 'pending') {
           sets.push('started_at = NULL');
           sets.push('actual_hours = NULL');
         }
+        if (next === 'completed' && current !== 'completed') completingTask = true;
+        if (next !== 'completed') sets.push('completed_at = NULL');
       }
 
       const assignmentStartsTask =

@@ -92,6 +92,99 @@ describe('task deletion (admin can delete any task)', () => {
   });
 });
 
+describe('task status updates', () => {
+  it('lets the assigned employee move a task to any status from any status', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const worker = await createUser({ password: 'Password123!' });
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+    const { token: workerToken } = await loginAs(worker.email, 'Password123!');
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(dirToken)).send({
+      title: 'Any status',
+      assigneeIds: [worker.id],
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+
+    // Sequence deliberately includes the jumps the old transition map blocked
+    // (completed -> cancelled, pending -> on_hold, on_hold -> completed, ...).
+    const sequence = ['completed', 'cancelled', 'pending', 'on_hold', 'completed', 'pending', 'in_progress', 'on_hold', 'cancelled'];
+    for (const status of sequence) {
+      const res = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status });
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe(status);
+    }
+  });
+
+  it('keeps time accounting correct on direct status jumps', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const worker = await createUser({ password: 'Password123!' });
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+    const { token: workerToken } = await loginAs(worker.email, 'Password123!');
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(dirToken)).send({
+      title: 'Jump timing',
+      assigneeIds: [worker.id],
+    });
+    const id = created.body.id;
+
+    // pending clears tracked time; completing straight from pending must not
+    // bill the time since the task was created.
+    await db.prepare('UPDATE tasks SET started_at = NOW() - INTERVAL 5 HOUR WHERE id = ?').run(id);
+    expect((await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'pending' })).status).toBe(200);
+    const doneFromPending = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'completed' });
+    expect(doneFromPending.status).toBe(200);
+    expect(doneFromPending.body.status).toBe('completed');
+    expect(Number(doneFromPending.body.actualHours ?? 0)).toBeLessThan(0.1);
+
+    // Reopen, accrue 1 hour, pause, then complete straight from on hold: only
+    // the active run is banked and the paused gap is ignored.
+    expect((await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'in_progress' })).status).toBe(200);
+    await db.prepare('UPDATE tasks SET started_at = NOW() - INTERVAL 60 MINUTE WHERE id = ?').run(id);
+    const paused = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'on_hold' });
+    expect(paused.status).toBe(200);
+    expect(paused.body.actualHours).toBeGreaterThanOrEqual(0.95);
+    expect(paused.body.actualHours).toBeLessThan(1.05);
+    const doneFromHold = await request(app).patch(`/api/v1/tasks/${id}`).set(authHeader(workerToken)).send({ status: 'completed' });
+    expect(doneFromHold.status).toBe(200);
+    expect(doneFromHold.body.actualHours).toBeGreaterThanOrEqual(0.95);
+    expect(doneFromHold.body.actualHours).toBeLessThan(1.05);
+  });
+
+  it('exposes canUpdateStatus per viewer on task lists', async () => {
+    const director = await createUser({ role: 'director', password: 'Password123!' });
+    const worker = await createUser({ password: 'Password123!' });
+    const other = await createUser({ password: 'Password123!' });
+    const { token: dirToken } = await loginAs(director.email, 'Password123!');
+    const { token: workerToken } = await loginAs(worker.email, 'Password123!');
+    const { token: otherToken } = await loginAs(other.email, 'Password123!');
+    const teamName = `StatusTeam ${Date.now()}`;
+    await request(app).post('/api/v1/teams').set(authHeader(dirToken)).send({ teamName, memberIds: [worker.id, other.id] });
+
+    const created = await request(app).post('/api/v1/tasks').set(authHeader(dirToken)).send({
+      title: 'Permission row',
+      assigneeIds: [worker.id],
+      teamName,
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+
+    const workerList = await request(app).get('/api/v1/tasks').query({ teamName, limit: 100 }).set(authHeader(workerToken));
+    const workerRow = workerList.body.tasks.find((t: any) => t.id === id);
+    expect(workerRow.isAssignee).toBe(true);
+    expect(workerRow.canUpdateStatus).toBe(true);
+
+    const otherList = await request(app).get('/api/v1/tasks').query({ teamName, limit: 100 }).set(authHeader(otherToken));
+    const otherRow = otherList.body.tasks.find((t: any) => t.id === id);
+    expect(otherRow.isAssignee).toBe(false);
+    expect(otherRow.canUpdateStatus).toBe(false);
+
+    const directorList = await request(app).get('/api/v1/tasks').query({ teamName, limit: 100 }).set(authHeader(dirToken));
+    const directorRow = directorList.body.tasks.find((t: any) => t.id === id);
+    expect(directorRow.canUpdateStatus).toBe(false);
+  });
+});
+
 describe('task time', () => {
   it('auto-starts an assigned task and lets only an assigned person complete it with measured duration', async () => {
     const assigner = await createUser({ role: 'director', password: 'Password123!' });
