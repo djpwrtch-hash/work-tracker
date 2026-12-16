@@ -1,40 +1,65 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { Routes, Route } from 'react-router-dom';
 import DashboardLoading from './pages/DashboardLoading';
 import AnalyticsLoading from './pages/AnalyticsLoading';
 import RequireRole from './components/RequireRole';
 
-const Index = lazy(() => import('./pages/Index'));
-const Login = lazy(() => import('./pages/Login'));
-const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
-const ResetPassword = lazy(() => import('./pages/ResetPassword'));
-const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
-const Dashboard = lazy(() => import('./pages/Dashboard'));
-const Attendance = lazy(() => import('./pages/Attendance'));
-const Leaves = lazy(() => import('./pages/Leaves'));
-const Tasks = lazy(() => import('./pages/Tasks'));
-const Plans = lazy(() => import('./pages/Plans'));
-const Reports = lazy(() => import('./pages/Reports'));
-const Appraisals = lazy(() => import('./pages/Appraisals'));
-const Documents = lazy(() => import('./pages/Documents'));
-const Files = lazy(() => import('./pages/Files'));
-const EmployeeDatabase = lazy(() => import('./pages/EmployeeDatabase'));
-const Team = lazy(() => import('./pages/Team'));
-const Holidays = lazy(() => import('./pages/Holidays'));
-const Instruments = lazy(() => import('./pages/Instruments'));
-const Departments = lazy(() => import('./pages/Departments'));
-const Roles = lazy(() => import('./pages/Roles'));
-const Users = lazy(() => import('./pages/Users'));
-const Analytics = lazy(() => import('./pages/Analytics'));
-const Logs = lazy(() => import('./pages/Logs'));
-const Security = lazy(() => import('./pages/Security'));
-const Profile = lazy(() => import('./pages/Profile'));
-const Notifications = lazy(() => import('./pages/Notifications'));
-const Chat = lazy(() => import('./pages/Chat'));
-const NotFound = lazy(() => import('./pages/NotFound'));
+const Index = lazyWithRetry(() => import('./pages/Index'));
+const Login = lazyWithRetry(() => import('./pages/Login'));
+const ForgotPassword = lazyWithRetry(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazyWithRetry(() => import('./pages/ResetPassword'));
+const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'));
+const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'));
+const Attendance = lazyWithRetry(() => import('./pages/Attendance'));
+const Leaves = lazyWithRetry(() => import('./pages/Leaves'));
+const Tasks = lazyWithRetry(() => import('./pages/Tasks'));
+const Plans = lazyWithRetry(() => import('./pages/Plans'));
+const Reports = lazyWithRetry(() => import('./pages/Reports'));
+const Appraisals = lazyWithRetry(() => import('./pages/Appraisals'));
+const Documents = lazyWithRetry(() => import('./pages/Documents'));
+const Files = lazyWithRetry(() => import('./pages/Files'));
+const EmployeeDatabase = lazyWithRetry(() => import('./pages/EmployeeDatabase'));
+const Team = lazyWithRetry(() => import('./pages/Team'));
+const Holidays = lazyWithRetry(() => import('./pages/Holidays'));
+const Instruments = lazyWithRetry(() => import('./pages/Instruments'));
+const Departments = lazyWithRetry(() => import('./pages/Departments'));
+const Roles = lazyWithRetry(() => import('./pages/Roles'));
+const Users = lazyWithRetry(() => import('./pages/Users'));
+const Analytics = lazyWithRetry(() => import('./pages/Analytics'));
+const Logs = lazyWithRetry(() => import('./pages/Logs'));
+const Security = lazyWithRetry(() => import('./pages/Security'));
+const Profile = lazyWithRetry(() => import('./pages/Profile'));
+const Notifications = lazyWithRetry(() => import('./pages/Notifications'));
+const Chat = lazyWithRetry(() => import('./pages/Chat'));
+const NotFound = lazyWithRetry(() => import('./pages/NotFound'));
 
 function withSuspense(element: ReactNode, fallback: ReactNode = null) {
   return <Suspense fallback={fallback}>{element}</Suspense>;
+}
+
+const CHUNK_RELOAD_KEY = 'wt-chunk-reload-at';
+
+/**
+ * After a deploy the previous build's chunk filenames disappear. An already-open
+ * tab that lazily imports one gets "Failed to fetch dynamically imported
+ * module". Reload once to pick up the new index.html (served no-store) and its
+ * new asset names; the timestamp guard prevents a reload loop.
+ */
+function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
+  return lazy(() =>
+    factory().catch((err) => {
+      try {
+        const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? 0);
+        if (Date.now() - last > 10_000) {
+          sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        // sessionStorage unavailable — fall through and surface the error.
+      }
+      throw err;
+    }),
+  );
 }
 
 export default function AppRoutes() {

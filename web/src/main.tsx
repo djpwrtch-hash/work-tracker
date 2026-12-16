@@ -35,6 +35,23 @@ try {
   // localStorage/caches unavailable (private mode, old browser) — ignore.
 }
 
+// A redeploy removes the previous build's hashed chunks. An open tab that
+// lazily imports one fails to load; Vite raises this event before React sees the
+// error. Reload once to fetch the new index.html and asset names.
+try {
+  window.addEventListener('vite:preloadError', (event) => {
+    const key = 'wt-chunk-reload-at';
+    const last = Number(sessionStorage.getItem(key) ?? 0);
+    if (Date.now() - last > 10_000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      event.preventDefault();
+      window.location.reload();
+    }
+  });
+} catch {
+  // Listener registration can only fail in exotic environments — ignore.
+}
+
 export default function MainApp() {
   return <AppRoutes />;
 }
