@@ -238,15 +238,21 @@ async function computeTodayWorkMinutes(userId: string) {
 }
 
 export class AppraisalsService {
-  static async create(userId: string, input: any) {
+  static async create(userId: string, input: any, accessLevel: string) {
     const today = getISTDate();
     const year = input.year ?? parseInt(today.slice(0, 4), 10);
     const month = input.month ?? parseInt(today.slice(5, 7), 10);
 
-    const existing = await db.prepare('SELECT id FROM appraisal_forms WHERE user_id = ? AND year = ? AND month = ?').get(userId, year, month);
+    const isElevated = accessLevel === 'director' || accessLevel === 'hr';
+    const targetUserId: string = input.userId ?? userId;
+    if (targetUserId !== userId && !isElevated) {
+      throw new AppError(403, 'Cannot create an appraisal for another user');
+    }
+
+    const existing = await db.prepare('SELECT id FROM appraisal_forms WHERE user_id = ? AND year = ? AND month = ?').get(targetUserId, year, month);
     if (existing) throw new AppError(409, 'An appraisal already exists for this month');
 
-    const user = await db.prepare('SELECT first_name, last_name, designation, qualification, joining_date FROM users WHERE id = ?').get(userId) as any;
+    const user = await db.prepare('SELECT first_name, last_name, designation, qualification, joining_date FROM users WHERE id = ?').get(targetUserId) as any;
     if (!user) throw new AppError(404, 'User not found');
 
     const data: Record<string, any> = {};
@@ -265,7 +271,7 @@ export class AppraisalsService {
     // Leave figures live in the database (leaves table) - snapshot them into the
     // form instead of asking the employee to type them.
     if (!data.leave_status) {
-      const balance = await LeavesService.getBalance(userId, year);
+      const balance = await LeavesService.getBalance(targetUserId, year);
       const b = balance.balances;
       data.leave_status = {
         opening: { casual: b.casual?.total ?? 0, sick: b.sick?.total ?? 0, proposal: b.proposal?.total ?? 0 },
@@ -277,7 +283,7 @@ export class AppraisalsService {
     const id = uuid();
     try {
       await db.transaction(async () => {
-        await db.prepare('INSERT INTO appraisal_forms (id, user_id, year, month, status) VALUES (?, ?, ?, ?, ?)').run(id, userId, year, month, 'draft');
+        await db.prepare('INSERT INTO appraisal_forms (id, user_id, year, month, status) VALUES (?, ?, ?, ?, ?)').run(id, targetUserId, year, month, 'draft');
         for (const [section, payload] of Object.entries(data)) {
           await db.prepare('INSERT INTO appraisal_form_data (id, form_id, section, payload, position) VALUES (?, ?, ?, ?, 0)').run(uuid(), id, section, JSON.stringify(payload));
         }
@@ -332,17 +338,17 @@ export class AppraisalsService {
     const isReviewer = accessLevel === 'director' || accessLevel === 'hr';
     const sections = Object.keys(input.data ?? {});
 
-    if (isOwner) {
-      if (form.status !== 'draft' && form.status !== 'rejected') throw new AppError(409, 'Only draft or rejected appraisals can be updated');
-    } else if (isReviewer) {
-      // The reporting officer fills their comments and signature while the
-      // form is awaiting review - nothing else.
-      if (form.status !== 'submitted') throw new AppError(409, 'Officer comments can only be edited while the appraisal is submitted for review');
+    if (!isOwner && !isReviewer) throw new AppError(403, 'Cannot update others appraisal');
+
+    if (form.status === 'submitted') {
+      // While awaiting review only the reporting officer may add the
+      // competency comments and superior signature; everything else is locked.
+      if (isOwner) throw new AppError(409, 'Only draft or rejected appraisals can be updated');
       const allowed = ['competencies', 'signatures'];
       const denied = sections.filter((s) => !allowed.includes(s));
       if (denied.length > 0) throw new AppError(403, `A reviewer can only update competencies and signatures (got: ${denied.join(', ')})`);
-    } else {
-      throw new AppError(403, 'Cannot update others appraisal');
+    } else if (form.status !== 'draft' && form.status !== 'rejected') {
+      throw new AppError(409, 'Only draft or rejected appraisals can be updated');
     }
 
     const validated: Array<[string, any]> = [];
@@ -368,10 +374,11 @@ export class AppraisalsService {
     return await loadFormById(id);
   }
 
-  static async submit(id: string, userId: string) {
+  static async submit(id: string, userId: string, accessLevel: string) {
     const form = await db.prepare('SELECT * FROM appraisal_forms WHERE id = ?').get(id) as any;
     if (!form) throw new AppError(404, 'Appraisal not found');
-    if (form.user_id !== userId) throw new AppError(403, 'Cannot submit others appraisal');
+    const isElevated = accessLevel === 'director' || accessLevel === 'hr';
+    if (form.user_id !== userId && !isElevated) throw new AppError(403, 'Cannot submit others appraisal');
     if (form.status !== 'draft' && form.status !== 'rejected') throw new AppError(409, 'Appraisal is not in a submittable state');
 
     const dataRows = await db.prepare('SELECT section, payload FROM appraisal_form_data WHERE form_id = ?').all(id) as any[];

@@ -15,6 +15,9 @@ export const listAppraisalSchema = z.object({
 export const createAppraisalSchema = z.object({
   year: z.coerce.number().int().min(1970).max(2100).optional(),
   month: z.coerce.number().int().min(1).max(12).optional(),
+  // Director/HR may file an appraisal on behalf of an employee; employees can
+  // only create their own (the service enforces this).
+  userId: z.string().trim().min(1).optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
 

@@ -243,6 +243,74 @@ describe('appraisal form lifecycle', () => {
     expect(summary.body.employees[0].form.data.employee_data.joiningDate).toBe('2024-03-11');
   });
 
+  it('HR files an appraisal for an employee and it shows in that employee summary', async () => {
+    const employee = await createUser({ firstName: 'Filed', lastName: 'Person', password: 'Password123!' });
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const { token: hrToken } = await loginAs(hr.email, 'Password123!');
+
+    const create = await request(app)
+      .post('/api/v1/appraisals')
+      .set(authHeader(hrToken))
+      .send({ year: YEAR, month: MONTH, userId: employee.id, data: fullData });
+    expect(create.status).toBe(201);
+    // Filed against the selected employee, not the HR user who typed it.
+    expect(create.body.userId).toBe(employee.id);
+    expect(create.body.employee.id).toBe(employee.id);
+
+    const summary = await request(app)
+      .get(`/api/v1/appraisals/summary?year=${YEAR}&month=${MONTH}&userId=${employee.id}`)
+      .set(authHeader(hrToken));
+    expect(summary.status).toBe(200);
+    expect(summary.body.employees).toHaveLength(1);
+    expect(summary.body.employees[0].form.id).toBe(create.body.id);
+
+    // HR can submit on the employee's behalf; it stays on the employee's card.
+    const submit = await request(app).post(`/api/v1/appraisals/${create.body.id}/submit`).set(authHeader(hrToken));
+    expect(submit.status).toBe(200);
+    expect(submit.body.status).toBe('submitted');
+
+    const afterSubmit = await request(app)
+      .get(`/api/v1/appraisals/summary?year=${YEAR}&month=${MONTH}&userId=${employee.id}`)
+      .set(authHeader(hrToken));
+    expect(afterSubmit.body.employees[0].form.status).toBe('submitted');
+
+    // Nothing was filed against the HR user themselves.
+    const hrSummary = await request(app)
+      .get(`/api/v1/appraisals/summary?year=${YEAR}&month=${MONTH}&userId=${hr.id}`)
+      .set(authHeader(hrToken));
+    expect(hrSummary.body.employees[0].form).toBeNull();
+  });
+
+  it('an employee cannot file an appraisal for another user', async () => {
+    const employee = await createUser({ password: 'Password123!' });
+    const other = await createUser({ password: 'Password123!' });
+    const { token } = await loginAs(employee.email, 'Password123!');
+    const res = await request(app)
+      .post('/api/v1/appraisals')
+      .set(authHeader(token))
+      .send({ year: YEAR, month: MONTH, userId: other.id });
+    expect(res.status).toBe(403);
+  });
+
+  it('HR can edit an employee draft before it is submitted', async () => {
+    const employee = await createUser({ password: 'Password123!' });
+    const hr = await createUser({ role: 'hr', password: 'Password123!' });
+    const { token: hrToken } = await loginAs(hr.email, 'Password123!');
+
+    const create = await request(app)
+      .post('/api/v1/appraisals')
+      .set(authHeader(hrToken))
+      .send({ year: YEAR, month: MONTH, userId: employee.id });
+    expect(create.status).toBe(201);
+
+    const patch = await request(app)
+      .patch(`/api/v1/appraisals/${create.body.id}`)
+      .set(authHeader(hrToken))
+      .send({ data: { works: fullData.works } });
+    expect(patch.status).toBe(200);
+    expect(patch.body.data.works.workRatings).toHaveLength(2);
+  });
+
   it('reviewer can add officer comments while submitted, but not edit other sections', async () => {
     const user = await createUser({ password: 'Password123!' });
     const hr = await createUser({ role: 'hr', password: 'Password123!' });

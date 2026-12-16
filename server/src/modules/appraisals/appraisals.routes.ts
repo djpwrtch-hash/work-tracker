@@ -38,7 +38,7 @@ router.get('/:id', requireUuid('id'), async (req: Request, res: Response, next) 
 
 router.post('/', validate(createAppraisalSchema), async (req: Request, res: Response, next) => {
   try {
-    const appraisal = await AppraisalsService.create(req.user!.sub, req.body);
+    const appraisal = await AppraisalsService.create(req.user!.sub, req.body, req.user!.accessLevel);
     try { await ActivityLogsService.createDiff(req.user!.sub, 'create_appraisal', 'appraisal_form', appraisal.id, `Created self appraisal ${appraisal.year}-${String(appraisal.month).padStart(2, '0')}`); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
     res.status(201).json(appraisal);
   } catch (err) { next(err); }
@@ -54,7 +54,7 @@ router.patch('/:id', requireUuid('id'), validate(updateAppraisalSchema), async (
 
 router.post('/:id/submit', requireUuid('id'), async (req: Request, res: Response, next) => {
   try {
-    const appraisal = await AppraisalsService.submit(req.params.id!, req.user!.sub);
+    const appraisal = await AppraisalsService.submit(req.params.id!, req.user!.sub, req.user!.accessLevel);
     try { await ActivityLogsService.createDiff(req.user!.sub, 'submit_appraisal', 'appraisal_form', req.params.id!, 'Submitted self appraisal'); } catch (e) { console.error('[ActivityLogs] Failed:', e); }
     res.json(appraisal);
   } catch (err) { next(err); }

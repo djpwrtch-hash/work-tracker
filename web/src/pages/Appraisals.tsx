@@ -908,11 +908,11 @@ export default function AppraisalsPage() {
   const employees: any[] = Array.isArray((summary as any)?.employees) ? (summary as any).employees : [];
 
   const saveAppraisal = useMutation({
-    mutationFn: async (vars: { form: any | null; values: any }) => {
+    mutationFn: async (vars: { form: any | null; values: any; userId?: string }) => {
       if (vars.form) {
         return (await api.patch(`/appraisals/${vars.form.id}`, { data: vars.values })).data;
       }
-      return (await api.post('/appraisals', { year, month, data: vars.values })).data;
+      return (await api.post('/appraisals', { year, month, userId: vars.userId, data: vars.values })).data;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['appraisals'] });
@@ -944,14 +944,33 @@ export default function AppraisalsPage() {
   };
 
   const handleNewAppraisal = () => {
-    const emp = employees[0] ?? null;
+    if (!effectiveEmployee) return;
+    const emp = employees.find((e: any) => (e?.userId ?? e?.employee?.id) === effectiveEmployee) ?? employees[0] ?? null;
     if (emp) {
       openFormFor(emp, emp.form ?? null);
       return;
     }
+    // Summary not loaded yet: build the target from the dropdown option so the
+    // form is always filed against the selected employee, never the viewer.
+    const option = employeeOptions.find((u: any) => u.id === effectiveEmployee);
+    if (option) {
+      openFormFor({
+        userId: option.id,
+        employee: {
+          id: option.id,
+          firstName: option.firstName,
+          lastName: option.lastName,
+          designation: option.designation ?? '',
+          qualification: option.qualification ?? '',
+          joiningDate: option.joiningDate ?? null,
+        },
+        performance: {},
+      });
+      return;
+    }
     if (user && effectiveEmployee === user.id) {
       openFormFor({
-        employee: { id: user.id, firstName: user.firstName, lastName: user.lastName, designation: user.designation ?? '', qualification: (user as any).qualification ?? '' },
+        employee: { id: user.id, firstName: user.firstName, lastName: user.lastName, designation: user.designation ?? '', qualification: (user as any).qualification ?? '', joiningDate: (user as any).joiningDate ?? null },
         performance: {},
       });
     }
@@ -959,7 +978,9 @@ export default function AppraisalsPage() {
 
   const handleFormSubmit = () => {
     if (!formTarget || !formValues) return;
-    saveAppraisal.mutate({ form: formTarget.form, values: buildAppraisalData(formValues) });
+    const target = formTarget.employee;
+    const targetUserId = target?.userId ?? target?.employee?.id ?? target?.id;
+    saveAppraisal.mutate({ form: formTarget.form, values: buildAppraisalData(formValues), userId: targetUserId });
   };
 
   const setFormValue = (path: any[], value: any) => {
